@@ -2,11 +2,16 @@
 // A thin pipe: connects to the local Doppel bridge over WebSocket and proxies
 // Chrome DevTools Protocol commands into the user's real browser via chrome.debugger.
 // All the automation *logic* lives in the server (TS); this stays dumb on purpose.
+//
+// Security: the socket authenticates with a shared token (set in the options page)
+// before the bridge will accept any commands.
 
 const WS_URL = "ws://127.0.0.1:9333";
 const DEBUGGER_VERSION = "1.3";
 
 let ws = null;
+let token = null;
+let authed = false;
 let reconnectDelay = 500;
 const attached = new Set(); // tabIds we currently hold a debugger session on
 
@@ -14,7 +19,20 @@ function log(...args) {
   console.log("[doppel]", ...args);
 }
 
-function connect() {
+async function loadToken() {
+  const { doppelToken } = await chrome.storage.local.get("doppelToken");
+  token = doppelToken || null;
+  return token;
+}
+
+async function connect() {
+  if (!token) await loadToken();
+  if (!token) {
+    log("no auth token set - open the extension's options and paste the token printed by the Doppel server");
+    return;
+  }
+
+  authed = false;
   try {
     ws = new WebSocket(WS_URL);
   } catch (e) {
@@ -24,18 +42,46 @@ function connect() {
 
   ws.onopen = () => {
     reconnectDelay = 500;
-    log("connected to bridge");
-    send({ type: "hello", version: chrome.runtime.getManifest().version });
+    // Auth must be the very first frame.
+    ws.send(JSON.stringify({ type: "auth", token }));
   };
   ws.onclose = () => {
-    log("bridge connection closed");
+    authed = false;
     ws = null;
     scheduleReconnect();
   };
   ws.onerror = () => {
     // onclose will follow and handle reconnect
   };
-  ws.onmessage = (ev) => handleMessage(ev.data);
+  ws.onmessage = (ev) => {
+    if (!authed) {
+      handleAuthMessage(ev.data);
+      return;
+    }
+    handleMessage(ev.data);
+  };
+}
+
+function handleAuthMessage(data) {
+  let msg;
+  try {
+    msg = JSON.parse(data);
+  } catch {
+    return;
+  }
+  if (msg.type === "auth_ok") {
+    authed = true;
+    log("authenticated, bridge connected");
+    send({ type: "hello", version: chrome.runtime.getManifest().version });
+  } else if (msg.type === "auth_err") {
+    log("auth failed:", msg.error || "invalid token");
+    token = null; // stop reconnect storms until a new token is saved
+    try {
+      ws.close();
+    } catch {
+      // ignore
+    }
+  }
 }
 
 function scheduleReconnect() {
@@ -44,7 +90,7 @@ function scheduleReconnect() {
 }
 
 function send(obj) {
-  if (ws && ws.readyState === WebSocket.OPEN) {
+  if (ws && ws.readyState === WebSocket.OPEN && authed) {
     ws.send(JSON.stringify(obj));
   }
 }
@@ -156,6 +202,21 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
 chrome.debugger.onDetach.addListener((source, reason) => {
   if (source.tabId != null) attached.delete(source.tabId);
   send({ type: "detached", tabId: source.tabId, reason });
+});
+
+// Re-connect with the new token whenever it changes in options.
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== "local" || !changes.doppelToken) return;
+  token = changes.doppelToken.newValue || null;
+  if (ws) {
+    try {
+      ws.close();
+    } catch {
+      // ignore
+    }
+    ws = null;
+  }
+  connect();
 });
 
 // Keepalive: MV3 evicts idle workers after ~30s. The server also pings us every

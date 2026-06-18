@@ -1,6 +1,7 @@
 node_modules/
 dist/
 *.log
+.doppel-token
 .DS_Store
 .env
 .env.*

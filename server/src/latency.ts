@@ -6,6 +6,7 @@
 
 import { Bridge } from "./bridge";
 import { Doppel } from "./tools";
+import { getToken, tokenPath } from "./auth";
 
 const PORT = Number(process.env.DOPPEL_PORT ?? 9333);
 
@@ -21,8 +22,9 @@ async function timed<T>(label: string, fn: () => Promise<T>): Promise<T> {
 }
 
 async function main() {
-  const bridge = new Bridge(PORT);
+  const bridge = new Bridge(PORT, getToken());
   console.log(`\n[doppel] bridge listening on ws://127.0.0.1:${PORT}`);
+  console.log(`[doppel] auth token stored at ${tokenPath()} (paste into extension options if not connected)`);
   console.log("[doppel] load the unpacked extension in Chrome/Edge; waiting for it to connect...\n");
 
   await bridge.waitForExtension(120000);

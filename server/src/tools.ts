@@ -55,6 +55,32 @@ interface AXNode {
 
 const MAX_SNAPSHOT_LINES = 300;
 
+// Special (non-printable) keys, with the CDP fields Chromium expects.
+const SPECIAL_KEYS: Record<string, { key: string; code: string; keyCode: number; text?: string }> = {
+  Enter: { key: "Enter", code: "Enter", keyCode: 13, text: "\r" },
+  Tab: { key: "Tab", code: "Tab", keyCode: 9 },
+  Backspace: { key: "Backspace", code: "Backspace", keyCode: 8 },
+  Delete: { key: "Delete", code: "Delete", keyCode: 46 },
+  Escape: { key: "Escape", code: "Escape", keyCode: 27 },
+  ArrowLeft: { key: "ArrowLeft", code: "ArrowLeft", keyCode: 37 },
+  ArrowUp: { key: "ArrowUp", code: "ArrowUp", keyCode: 38 },
+  ArrowRight: { key: "ArrowRight", code: "ArrowRight", keyCode: 39 },
+  ArrowDown: { key: "ArrowDown", code: "ArrowDown", keyCode: 40 },
+};
+
+// Build a keyDown/keyUp payload for a single printable character. The `text`
+// field is what makes Chromium actually insert the char and fire the trusted
+// `input` event; key/code/keyCode add fidelity for handlers that read them.
+function keyEventForChar(ch: string): Record<string, unknown> {
+  const code = /^[a-z]$/i.test(ch) ? "Key" + ch.toUpperCase() : /^[0-9]$/.test(ch) ? "Digit" + ch : undefined;
+  const vk = ch.toUpperCase().charCodeAt(0);
+  return { key: ch, code, text: ch, unmodifiedText: ch, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk };
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
 export class Doppel {
   private snapshotMap = new Map<number, number>(); // ref -> backendDOMNodeId
   private attachedTab: number | null = null;
@@ -170,6 +196,44 @@ export class Doppel {
       clickCount: 1,
     });
     return { clicked: ref, x, y };
+  }
+
+  async type(ref: number, text: string, opts: { delayMin?: number; delayMax?: number } = {}): Promise<{ typed: number }> {
+    const backendNodeId = this.snapshotMap.get(ref);
+    if (backendNodeId == null) {
+      throw new Error(`unknown ref ${ref}; take a doppel_snapshot first`);
+    }
+    await this.ensureAttached();
+    // Focus so the trusted key events land in the right element.
+    await this.bridge.cdp("DOM.focus", { backendNodeId });
+
+    const lo = opts.delayMin ?? 45;
+    const hi = opts.delayMax ?? 120;
+    for (const ch of text) {
+      const e = keyEventForChar(ch);
+      await this.bridge.cdp("Input.dispatchKeyEvent", { type: "keyDown", ...e });
+      await this.bridge.cdp("Input.dispatchKeyEvent", { type: "keyUp", ...e });
+      await delay(lo + Math.random() * Math.max(0, hi - lo));
+    }
+    return { typed: [...text].length };
+  }
+
+  async pressKey(name: string): Promise<{ key: string }> {
+    await this.ensureAttached();
+    const k = SPECIAL_KEYS[name];
+    if (!k) {
+      throw new Error(`unsupported key '${name}'. Supported: ${Object.keys(SPECIAL_KEYS).join(", ")}`);
+    }
+    const base: Record<string, unknown> = {
+      key: k.key,
+      code: k.code,
+      windowsVirtualKeyCode: k.keyCode,
+      nativeVirtualKeyCode: k.keyCode,
+      ...(k.text ? { text: k.text } : {}),
+    };
+    await this.bridge.cdp("Input.dispatchKeyEvent", { type: "keyDown", ...base });
+    await this.bridge.cdp("Input.dispatchKeyEvent", { type: "keyUp", ...base });
+    return { key: name };
   }
 
   /** Diagnostics only (stealth self-check). NOT used by snapshot/click. */

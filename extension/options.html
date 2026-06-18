@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Doppel Bridge</title>
+    <style>
+      body {
+        font: 14px system-ui, sans-serif;
+        padding: 18px;
+        max-width: 440px;
+      }
+      h3 {
+        margin: 0 0 8px;
+      }
+      input {
+        width: 100%;
+        padding: 8px;
+        box-sizing: border-box;
+        font-family: monospace;
+      }
+      button {
+        margin-top: 10px;
+        padding: 8px 16px;
+        cursor: pointer;
+      }
+      .muted {
+        color: #666;
+        font-size: 12px;
+        line-height: 1.5;
+      }
+      .ok {
+        color: #197a1f;
+        margin-left: 8px;
+      }
+      code {
+        background: #f2f2f2;
+        padding: 1px 4px;
+        border-radius: 3px;
+      }
+    </style>
+  </head>
+  <body>
+    <h3>Doppel Bridge</h3>
+    <p class="muted">
+      Paste the auth token printed by the Doppel server on startup (also stored at
+      <code>~/.doppel/token</code>). Without it, the extension will not connect.
+    </p>
+    <input id="token" type="password" placeholder="auth token" autocomplete="off" spellcheck="false" />
+    <div>
+      <button id="save">Save &amp; connect</button>
+      <span id="status" class="ok"></span>
+    </div>
+    <script src="options.js"></script>
+  </body>
+</html>

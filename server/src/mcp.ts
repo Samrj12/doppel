@@ -7,11 +7,13 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import { Bridge } from "./bridge";
 import { Doppel } from "./tools";
+import { getToken, tokenPath } from "./auth";
 
 const PORT = Number(process.env.DOPPEL_PORT ?? 9333);
 
 async function main() {
-  const bridge = new Bridge(PORT);
+  const token = getToken();
+  const bridge = new Bridge(PORT, token);
   const doppel = new Doppel(bridge);
   const server = new McpServer({ name: "doppel", version: "0.1.0" });
 
@@ -74,9 +76,41 @@ async function main() {
     }
   );
 
+  server.registerTool(
+    "doppel_type",
+    {
+      description:
+        "Type text into an element by its [ref] from the latest doppel_snapshot, using trusted native key events (works with React/controlled inputs).",
+      inputSchema: {
+        ref: z.number().int().describe("The [ref] of the input/textarea from doppel_snapshot"),
+        text: z.string().describe("The text to type"),
+      },
+    },
+    async ({ ref, text }) => {
+      await bridge.waitForExtension(30000);
+      const r = await doppel.type(ref, text);
+      return { content: [{ type: "text" as const, text: `Typed ${r.typed} chars into [${ref}]` }] };
+    }
+  );
+
+  server.registerTool(
+    "doppel_press_key",
+    {
+      description: "Press a single special key (Enter, Tab, Backspace, Delete, Escape, Arrow keys) via trusted native input.",
+      inputSchema: { key: z.string().describe("Key name, e.g. Enter, Tab, ArrowDown") },
+    },
+    async ({ key }) => {
+      await bridge.waitForExtension(30000);
+      const r = await doppel.pressKey(key);
+      return { content: [{ type: "text" as const, text: `Pressed ${r.key}` }] };
+    }
+  );
+
   const transport = new StdioServerTransport();
   await server.connect(transport);
   // stdout is reserved for the MCP protocol; log to stderr.
+  console.error(`[doppel] auth token: ${token}`);
+  console.error(`[doppel] token stored at ${tokenPath()} - paste it into the Doppel extension options.`);
   console.error(`[doppel] MCP server up. Bridge on ws://127.0.0.1:${PORT}. Waiting for extension on demand.`);
 }
 

@@ -8,6 +8,7 @@
 
 import { WebSocketServer, WebSocket } from "ws";
 import { EventEmitter } from "node:events";
+import { safeEqual } from "./auth";
 
 export interface TabInfo {
   id: number;
@@ -37,11 +38,28 @@ export class Bridge extends EventEmitter {
   private nextId = 1;
   private pending = new Map<number, Pending>();
   private pingTimer: NodeJS.Timeout | null = null;
+  private token: string;
+  private readonly authTimeoutMs = 3000;
 
-  constructor(port = 9333) {
+  constructor(port = 9333, token = "") {
     super();
     this.port = port;
-    this.wss = new WebSocketServer({ host: "127.0.0.1", port });
+    this.token = token;
+    this.wss = new WebSocketServer({
+      host: "127.0.0.1",
+      port,
+      // Reject web-page origins at the handshake. Browser pages always send an
+      // http(s) Origin; our extension sends a chrome-extension:// origin. This
+      // defeats malicious sites and DNS-rebinding before a socket even opens.
+      verifyClient: (info, cb) => {
+        const origin = (info.origin || "").toLowerCase();
+        if (origin.startsWith("http://") || origin.startsWith("https://")) {
+          cb(false, 403, "forbidden origin");
+          return;
+        }
+        cb(true);
+      },
+    });
     this.wss.on("connection", (ws) => this.onConnection(ws));
   }
 
@@ -50,8 +68,62 @@ export class Bridge extends EventEmitter {
   }
 
   private onConnection(ws: WebSocket) {
-    // Latest connection wins (handles extension reloads cleanly).
-    if (this.sock) {
+    // A fresh socket is untrusted until it proves the token. We do NOT touch the
+    // currently-adopted socket until this one authenticates, so an unauthenticated
+    // connection can't knock the real extension offline.
+    let authed = false;
+    const authTimer = setTimeout(() => {
+      if (!authed) {
+        try {
+          ws.close(1008, "auth timeout");
+        } catch {
+          /* ignore */
+        }
+      }
+    }, this.authTimeoutMs);
+
+    ws.on("message", (data) => {
+      if (!authed) {
+        let m: Record<string, unknown> | null = null;
+        try {
+          m = JSON.parse(data.toString());
+        } catch {
+          /* invalid -> reject below */
+        }
+        if (m && m.type === "auth" && typeof m.token === "string" && this.token && safeEqual(m.token, this.token)) {
+          authed = true;
+          clearTimeout(authTimer);
+          try {
+            ws.send(JSON.stringify({ type: "auth_ok" }));
+          } catch {
+            /* ignore */
+          }
+          this.adoptSocket(ws);
+        } else {
+          try {
+            ws.send(JSON.stringify({ type: "auth_err", error: "invalid token" }));
+          } catch {
+            /* ignore */
+          }
+          try {
+            ws.close(1008, "auth failed");
+          } catch {
+            /* ignore */
+          }
+        }
+        return;
+      }
+      this.onMessage(data.toString());
+    });
+    ws.on("error", () => {
+      /* close handler will fire once adopted */
+    });
+  }
+
+  // Promote an authenticated socket to the live bridge connection.
+  private adoptSocket(ws: WebSocket) {
+    // Latest authenticated connection wins (handles extension reloads cleanly).
+    if (this.sock && this.sock !== ws) {
       try {
         this.sock.close();
       } catch {
@@ -59,15 +131,11 @@ export class Bridge extends EventEmitter {
       }
     }
     this.sock = ws;
-    ws.on("message", (data) => this.onMessage(data.toString()));
     ws.on("close", () => {
       if (this.sock === ws) {
         this.sock = null;
         this.emit("disconnected");
       }
-    });
-    ws.on("error", () => {
-      /* close handler will fire */
     });
     this.startPing();
     this.emit("connected");

@@ -1,0 +1,66 @@
+// End-to-end proof that trusted native typing drives a real framework's state.
+// Loads a TodoMVC SPA (controlled inputs), types a todo, presses Enter, and
+// checks the new item actually rendered - i.e. the framework's onChange/onKeyDown
+// fired from our CDP key events. If this passes, the React concern is answered.
+//
+// Run:  npm run verify
+
+import { Bridge } from "./bridge";
+import { Doppel } from "./tools";
+import { getToken, tokenPath } from "./auth";
+
+const PORT = Number(process.env.DOPPEL_PORT ?? 9333);
+const TARGET = "https://demo.playwright.dev/todomvc/";
+const TODO = "buy milk via Doppel";
+
+function findRef(snapshot: string, roleRe: RegExp): number | null {
+  for (const line of snapshot.split("\n")) {
+    const m = line.match(/^\[(\d+)\]\s+(\S+)/);
+    if (m && roleRe.test(m[2])) return Number(m[1]);
+  }
+  return null;
+}
+
+async function main() {
+  const bridge = new Bridge(PORT, getToken());
+  console.log(`\n[doppel] bridge on ws://127.0.0.1:${PORT}`);
+  console.log(`[doppel] auth token stored at ${tokenPath()} (paste into extension options if not connected)`);
+  console.log("[doppel] waiting for extension...\n");
+  await bridge.waitForExtension(120000);
+  console.log("[doppel] extension connected\n");
+
+  const d = new Doppel(bridge);
+  await bridge.newTab("about:blank");
+  await d.navigate(TARGET);
+
+  const snap1 = await d.snapshot();
+  const inputRef = findRef(snap1, /^(textbox|searchbox)$/);
+  if (inputRef == null) {
+    console.error("FAIL: could not find the todo textbox in the snapshot. First lines:");
+    console.error(snap1.split("\n").slice(0, 20).join("\n"));
+    process.exit(1);
+  }
+  console.log(`  found todo input at [${inputRef}]`);
+
+  const t0 = performance.now();
+  await d.type(inputRef, TODO);
+  await d.pressKey("Enter");
+  console.log(`  typed + Enter in ${(performance.now() - t0).toFixed(0)}ms`);
+
+  await new Promise((r) => setTimeout(r, 500));
+  const snap2 = await d.snapshot();
+  const passed = snap2.includes(TODO);
+
+  console.log(`\n  framework onChange/onKeyDown propagation: ${passed ? "PASS" : "FAIL"}`);
+  if (!passed) {
+    console.log("  (typed todo did not render; first lines of post-type snapshot:)");
+    console.log(snap2.split("\n").slice(0, 20).map((l) => "  " + l).join("\n"));
+  }
+  console.log("\n[doppel] done.\n");
+  process.exit(passed ? 0 : 1);
+}
+
+main().catch((e) => {
+  console.error("[doppel] error:", e);
+  process.exit(1);
+});

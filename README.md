@@ -20,22 +20,24 @@ The trick: a Chrome extension uses the `chrome.debugger` API to speak full CDP
 ## Architecture
 
 ```
-Claude Code ──MCP (stdio)──► server (Node/TS) ──WS(localhost)──► extension (MV3)
-                                                                      │ chrome.debugger → CDP
-                                                                      ▼
-                                                          your real Chrome/Edge tab
+Claude Code ──MCP (stdio)──► server (Node/TS) ──WS(localhost, token-auth)──► extension (MV3)
+                                                                                  │ chrome.debugger → CDP
+                                                                                  ▼
+                                                                  your real Chrome/Edge tab
 ```
 
-- `server/` — the brain: bridge (reliability layer), automation primitives, MCP server.
+- `server/` — the brain: bridge (reliability + auth), automation primitives, MCP server.
 - `extension/` — a thin, dumb CDP pipe. No logic lives here on purpose.
+- `docs/SECURITY.md` — threat model and the auth design.
 
 ## Speed model
 
 - **Perceive** with the accessibility tree (`Accessibility.getFullAXTree`), not
   screenshots. Structured, tiny, instant.
-- **Act** with `Input.dispatchMouseEvent` (trusted native events), not JS `.click()`.
-- **Stable refs**: a snapshot hands back `[ref]` numbers; clicking is a direct CDP
-  call on a known node, not a re-find by vision.
+- **Act** with trusted native events: `Input.dispatchMouseEvent` for clicks,
+  `Input.dispatchKeyEvent` (with the `text` field) for typing — which drives React /
+  controlled inputs correctly, no `.value` hacks.
+- **Stable refs**: a snapshot hands back `[ref]` numbers; acting is a direct CDP call.
 - We never call `Runtime.enable`, so the classic CDP-detection leak never fires.
 
 ## Setup
@@ -53,18 +55,20 @@ npm install
 2. Toggle **Developer mode** on.
 3. **Load unpacked** → select the `extension/` folder.
 
-You'll see a "Doppel Bridge started debugging this browser" banner whenever it's
-attached. That banner is visible to **you only**, never to the website.
+### 3. Pair the extension (one time, required)
 
-### 3. Prove it works (latency + stealth harness)
+The bridge is token-authenticated. Start any server entrypoint (e.g. `npm run latency`);
+it prints an **auth token** (also stored at `~/.doppel/token`). Then open the
+extension's options (`chrome://extensions` → Doppel Bridge → **Details** → **Extension
+options**), paste the token, and **Save**. The extension reconnects automatically.
+
+### 4. Prove it works
 
 ```powershell
 cd server
-npm run latency
+npm run latency   # per-call timings + navigator.webdriver stealth check
+npm run verify    # types into a TodoMVC SPA and confirms onChange fired
 ```
-
-This opens a scratch tab, drives example.com, prints per-call timings, and checks
-`navigator.webdriver`. The extension connects automatically once it's loaded.
 
 ## Use it as an MCP server (Claude Code)
 
@@ -72,12 +76,13 @@ This opens a scratch tab, drives example.com, prints per-call timings, and check
 claude mcp add doppel -- npx tsx C:\Users\rudra\OneDrive\Desktop\PProjects\doppel\server\src\mcp.ts
 ```
 
-Tools exposed: `doppel_status`, `doppel_navigate`, `doppel_snapshot`, `doppel_click`.
+Tools: `doppel_status`, `doppel_navigate`, `doppel_snapshot`, `doppel_click`,
+`doppel_type`, `doppel_press_key`.
 
 ## Known limits (by design, for now)
 
 - The `chrome.debugger` banner (cosmetic, user-only).
 - Can't attach while DevTools is open on the same tab.
 - Can't drive `chrome://` / extension-store pages.
-- Slice scope: navigate / snapshot / click only. Typing, network taps, console,
-  multi-tab, and stealth hardening come next.
+- Slice scope: navigate / snapshot / click / type / press-key. Network + console taps,
+  multi-tab, and further stealth hardening come next.
