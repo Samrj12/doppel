@@ -22,9 +22,11 @@ function findRef(snapshot: string, roleRe: RegExp): number | null {
 }
 
 async function main() {
-  const bridge = new Bridge(PORT, getToken());
+  const token = getToken();
+  const bridge = new Bridge(PORT, token);
   console.log(`\n[doppel] bridge on ws://127.0.0.1:${PORT}`);
-  console.log(`[doppel] auth token stored at ${tokenPath()} (paste into extension options if not connected)`);
+  console.log(`[doppel] auth token: ${token}`);
+  console.log(`[doppel] (stored at ${tokenPath()}) - paste into extension options if not connected.`);
   console.log("[doppel] waiting for extension...\n");
   await bridge.waitForExtension(120000);
   console.log("[doppel] extension connected\n");
