@@ -5,9 +5,9 @@
 // Run:  npm run latency   (then load the extension if it isn't already)
 
 import { Bridge } from "./bridge";
-import { Wraith } from "./tools";
+import { Doppel } from "./tools";
 
-const PORT = Number(process.env.WRAITH_PORT ?? 9333);
+const PORT = Number(process.env.DOPPEL_PORT ?? 9333);
 
 function ms(n: number): string {
   return `${n.toFixed(1)}ms`;
@@ -22,13 +22,13 @@ async function timed<T>(label: string, fn: () => Promise<T>): Promise<T> {
 
 async function main() {
   const bridge = new Bridge(PORT);
-  console.log(`\n[wraith] bridge listening on ws://127.0.0.1:${PORT}`);
-  console.log("[wraith] load the unpacked extension in Chrome/Edge; waiting for it to connect...\n");
+  console.log(`\n[doppel] bridge listening on ws://127.0.0.1:${PORT}`);
+  console.log("[doppel] load the unpacked extension in Chrome/Edge; waiting for it to connect...\n");
 
   await bridge.waitForExtension(120000);
-  console.log("[wraith] extension connected\n");
+  console.log("[doppel] extension connected\n");
 
-  const w = new Wraith(bridge);
+  const w = new Doppel(bridge);
 
   // Use a scratch tab so we don't disturb whatever you're doing.
   const { tabId } = await timed("newTab", () => bridge.newTab("about:blank"));
@@ -66,10 +66,10 @@ async function main() {
     console.log("  click skipped:", (e as Error).message);
   }
 
-  console.log("\n[wraith] done. Ctrl+C to exit.\n");
+  console.log("\n[doppel] done. Ctrl+C to exit.\n");
 }
 
 main().catch((e) => {
-  console.error("[wraith] error:", e);
+  console.error("[doppel] error:", e);
   process.exit(1);
 });

@@ -1,4 +1,4 @@
-// The bridge: a localhost WebSocket server that the Wraith extension connects to.
+// The bridge: a localhost WebSocket server that the Doppel extension connects to.
 // It exposes a CDP-over-extension session to the rest of the server, with
 // request/response correlation, per-call timeouts, and event fan-out.
 //

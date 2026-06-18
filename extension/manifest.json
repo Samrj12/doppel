@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "Wraith Bridge",
+  "name": "Doppel Bridge",
   "version": "0.1.0",
   "description": "A CDP bridge into your real Chrome/Edge profile for fast, stealthy browser automation.",
   "permissions": ["debugger", "tabs", "alarms"],

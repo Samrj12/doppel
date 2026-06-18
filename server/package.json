@@ -1,9 +1,9 @@
 {
-  "name": "wraith-mcp",
+  "name": "doppel-mcp",
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Wraith: fast, stealthy browser automation MCP server driving your real Chrome/Edge profile over CDP.",
+  "description": "Doppel: fast, stealthy browser automation MCP server driving your real Chrome/Edge profile over CDP.",
   "scripts": {
     "mcp": "tsx src/mcp.ts",
     "latency": "tsx src/latency.ts",

@@ -1,11 +1,11 @@
-# Wraith
+# Doppel
 
 Fast, stealthy browser automation for AI agents that drives **your real Chrome/Edge
 profile** over the Chrome DevTools Protocol.
 
 It bridges the gap between the two existing options:
 
-|                        | Chrome DevTools MCP | Browser MCP        | **Wraith**                 |
+|                        | Chrome DevTools MCP | Browser MCP        | **Doppel**                 |
 | ---------------------- | ------------------- | ------------------ | -------------------------- |
 | Full CDP (net/console) | yes                 | no                 | **yes**                    |
 | Your real profile      | no (throwaway)      | yes                | **yes**                    |
@@ -53,7 +53,7 @@ npm install
 2. Toggle **Developer mode** on.
 3. **Load unpacked** → select the `extension/` folder.
 
-You'll see a "Wraith Bridge started debugging this browser" banner whenever it's
+You'll see a "Doppel Bridge started debugging this browser" banner whenever it's
 attached. That banner is visible to **you only**, never to the website.
 
 ### 3. Prove it works (latency + stealth harness)
@@ -69,10 +69,10 @@ This opens a scratch tab, drives example.com, prints per-call timings, and check
 ## Use it as an MCP server (Claude Code)
 
 ```powershell
-claude mcp add wraith -- npx tsx C:\Users\rudra\OneDrive\Desktop\PProjects\wraith\server\src\mcp.ts
+claude mcp add doppel -- npx tsx C:\Users\rudra\OneDrive\Desktop\PProjects\doppel\server\src\mcp.ts
 ```
 
-Tools exposed: `wraith_status`, `wraith_navigate`, `wraith_snapshot`, `wraith_click`.
+Tools exposed: `doppel_status`, `doppel_navigate`, `doppel_snapshot`, `doppel_click`.
 
 ## Known limits (by design, for now)
 

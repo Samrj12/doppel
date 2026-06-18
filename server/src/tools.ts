@@ -55,7 +55,7 @@ interface AXNode {
 
 const MAX_SNAPSHOT_LINES = 300;
 
-export class Wraith {
+export class Doppel {
   private snapshotMap = new Map<number, number>(); // ref -> backendDOMNodeId
   private attachedTab: number | null = null;
 
@@ -141,7 +141,7 @@ export class Wraith {
   async click(ref: number): Promise<{ clicked: number; x: number; y: number }> {
     const backendNodeId = this.snapshotMap.get(ref);
     if (backendNodeId == null) {
-      throw new Error(`unknown ref ${ref}; take a wraith_snapshot first`);
+      throw new Error(`unknown ref ${ref}; take a doppel_snapshot first`);
     }
     await this.ensureAttached();
     await this.bridge.cdp("DOM.scrollIntoViewIfNeeded", { backendNodeId }).catch(() => undefined);

@@ -1,5 +1,5 @@
-// Wraith Bridge - MV3 service worker.
-// A thin pipe: connects to the local Wraith bridge over WebSocket and proxies
+// Doppel Bridge - MV3 service worker.
+// A thin pipe: connects to the local Doppel bridge over WebSocket and proxies
 // Chrome DevTools Protocol commands into the user's real browser via chrome.debugger.
 // All the automation *logic* lives in the server (TS); this stays dumb on purpose.
 
@@ -11,7 +11,7 @@ let reconnectDelay = 500;
 const attached = new Set(); // tabIds we currently hold a debugger session on
 
 function log(...args) {
-  console.log("[wraith]", ...args);
+  console.log("[doppel]", ...args);
 }
 
 function connect() {
@@ -161,9 +161,9 @@ chrome.debugger.onDetach.addListener((source, reason) => {
 // Keepalive: MV3 evicts idle workers after ~30s. The server also pings us every
 // 20s (incoming messages reset the idle timer); this alarm revives us if we ever
 // do get evicted, and re-opens the socket.
-chrome.alarms.create("wraith-keepalive", { periodInMinutes: 0.5 });
+chrome.alarms.create("doppel-keepalive", { periodInMinutes: 0.5 });
 chrome.alarms.onAlarm.addListener((a) => {
-  if (a.name !== "wraith-keepalive") return;
+  if (a.name !== "doppel-keepalive") return;
   if (!ws || ws.readyState !== WebSocket.OPEN) connect();
 });
 
