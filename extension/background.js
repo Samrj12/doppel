@@ -1,0 +1,170 @@
+// Wraith Bridge - MV3 service worker.
+// A thin pipe: connects to the local Wraith bridge over WebSocket and proxies
+// Chrome DevTools Protocol commands into the user's real browser via chrome.debugger.
+// All the automation *logic* lives in the server (TS); this stays dumb on purpose.
+
+const WS_URL = "ws://127.0.0.1:9333";
+const DEBUGGER_VERSION = "1.3";
+
+let ws = null;
+let reconnectDelay = 500;
+const attached = new Set(); // tabIds we currently hold a debugger session on
+
+function log(...args) {
+  console.log("[wraith]", ...args);
+}
+
+function connect() {
+  try {
+    ws = new WebSocket(WS_URL);
+  } catch (e) {
+    scheduleReconnect();
+    return;
+  }
+
+  ws.onopen = () => {
+    reconnectDelay = 500;
+    log("connected to bridge");
+    send({ type: "hello", version: chrome.runtime.getManifest().version });
+  };
+  ws.onclose = () => {
+    log("bridge connection closed");
+    ws = null;
+    scheduleReconnect();
+  };
+  ws.onerror = () => {
+    // onclose will follow and handle reconnect
+  };
+  ws.onmessage = (ev) => handleMessage(ev.data);
+}
+
+function scheduleReconnect() {
+  setTimeout(connect, reconnectDelay);
+  reconnectDelay = Math.min(reconnectDelay * 2, 5000);
+}
+
+function send(obj) {
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify(obj));
+  }
+}
+
+async function handleMessage(data) {
+  let msg;
+  try {
+    msg = JSON.parse(data);
+  } catch {
+    return;
+  }
+  const { id, op } = msg;
+  // requests carry a numeric id; fire-and-forget control messages may not
+  if (typeof id !== "number") return;
+
+  try {
+    let result;
+    switch (op) {
+      case "ping":
+        result = "pong";
+        break;
+      case "listTabs":
+        result = await listTabs();
+        break;
+      case "newTab":
+        result = await newTab(msg.url);
+        break;
+      case "attach":
+        result = await attach(msg.tabId);
+        break;
+      case "detach":
+        result = await detach(msg.tabId);
+        break;
+      case "cdp":
+        result = await sendCdp(msg.tabId, msg.method, msg.params);
+        break;
+      default:
+        throw new Error("unknown op: " + op);
+    }
+    send({ id, ok: true, result });
+  } catch (e) {
+    send({ id, ok: false, error: String((e && e.message) || e) });
+  }
+}
+
+async function listTabs() {
+  const tabs = await chrome.tabs.query({});
+  return tabs.map((t) => ({
+    id: t.id,
+    url: t.url,
+    title: t.title,
+    active: t.active,
+    windowId: t.windowId,
+  }));
+}
+
+async function newTab(url) {
+  const tab = await chrome.tabs.create({ url: url || "about:blank", active: true });
+  return { tabId: tab.id };
+}
+
+async function resolveTabId(tabId) {
+  if (tabId != null) return tabId;
+  const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  if (!tab) throw new Error("no active tab in the focused window");
+  return tab.id;
+}
+
+async function attach(tabId) {
+  const id = await resolveTabId(tabId);
+  try {
+    await chrome.debugger.attach({ tabId: id }, DEBUGGER_VERSION);
+    attached.add(id);
+  } catch (e) {
+    const m = String((e && e.message) || e).toLowerCase();
+    if (m.includes("already attached")) {
+      attached.add(id); // someone (us) already holds it - fine
+    } else {
+      throw e;
+    }
+  }
+  return { tabId: id };
+}
+
+async function detach(tabId) {
+  try {
+    await chrome.debugger.detach({ tabId });
+  } catch {
+    // ignore: already detached / tab gone
+  }
+  attached.delete(tabId);
+  return { tabId };
+}
+
+async function sendCdp(tabId, method, params) {
+  const id = await resolveTabId(tabId);
+  if (!attached.has(id)) await attach(id);
+  // chrome.debugger.sendCommand resolves directly to the CDP result object
+  return await chrome.debugger.sendCommand({ tabId: id }, method, params || {});
+}
+
+// Forward all CDP events up to the server, tagged with their tab.
+chrome.debugger.onEvent.addListener((source, method, params) => {
+  if (source.tabId == null) return;
+  send({ type: "event", tabId: source.tabId, method, params });
+});
+
+// If Chrome tears down a session (tab closed, DevTools opened, crash), tell the server.
+chrome.debugger.onDetach.addListener((source, reason) => {
+  if (source.tabId != null) attached.delete(source.tabId);
+  send({ type: "detached", tabId: source.tabId, reason });
+});
+
+// Keepalive: MV3 evicts idle workers after ~30s. The server also pings us every
+// 20s (incoming messages reset the idle timer); this alarm revives us if we ever
+// do get evicted, and re-opens the socket.
+chrome.alarms.create("wraith-keepalive", { periodInMinutes: 0.5 });
+chrome.alarms.onAlarm.addListener((a) => {
+  if (a.name !== "wraith-keepalive") return;
+  if (!ws || ws.readyState !== WebSocket.OPEN) connect();
+});
+
+connect();
