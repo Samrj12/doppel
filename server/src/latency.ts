@@ -70,7 +70,8 @@ async function main() {
     console.log("  click skipped:", (e as Error).message);
   }
 
-  console.log("\n[doppel] done. Ctrl+C to exit.\n");
+  console.log("\n[doppel] done.\n");
+  process.exit(0);
 }
 
 main().catch((e) => {
