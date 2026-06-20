@@ -147,9 +147,36 @@ async function listTabs() {
   }));
 }
 
+let doppelGroupId = null;
+
+// Put a tab into Doppel's own tab group (creating or re-creating it as needed),
+// so automation tabs are visually labeled and walled off from the user's tabs.
+// Best-effort: if grouping fails, automation still works on the bare tab.
+async function ensureTabInGroup(tabId) {
+  try {
+    if (doppelGroupId != null) {
+      try {
+        await chrome.tabGroups.get(doppelGroupId);
+      } catch {
+        doppelGroupId = null; // group was closed - recreate below
+      }
+    }
+    if (doppelGroupId == null) {
+      doppelGroupId = await chrome.tabs.group({ tabIds: tabId });
+      await chrome.tabGroups.update(doppelGroupId, { title: "Doppel", color: "purple" });
+    } else {
+      await chrome.tabs.group({ groupId: doppelGroupId, tabIds: tabId });
+    }
+  } catch {
+    // grouping unavailable - continue ungrouped
+  }
+  return doppelGroupId;
+}
+
 async function newTab(url) {
   const tab = await chrome.tabs.create({ url: url || "about:blank", active: true });
-  return { tabId: tab.id };
+  const groupId = await ensureTabInGroup(tab.id);
+  return { tabId: tab.id, groupId };
 }
 
 async function resolveTabId(tabId) {

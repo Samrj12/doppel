@@ -83,17 +83,35 @@ function delay(ms: number): Promise<void> {
 
 export class Doppel {
   private snapshotMap = new Map<number, number>(); // ref -> backendDOMNodeId
-  private attachedTab: number | null = null;
+  private currentTab: number | null = null; // the tab in Doppel's group we drive
 
   constructor(private bridge: Bridge) {
     bridge.on("detached", (m: { tabId?: number }) => {
-      if (m.tabId === this.attachedTab) this.attachedTab = null;
+      if (m.tabId === this.currentTab) this.currentTab = null;
     });
   }
 
+  // Every CDP call in this session targets our pinned group tab, never whatever
+  // tab the user happens to have focused. This is what stops Doppel from
+  // hijacking your other tabs mid-run.
+  private cdp<T = unknown>(method: string, params: Record<string, unknown> = {}, timeoutMs = 15000): Promise<T> {
+    return this.bridge.cdp<T>(method, params, this.currentTab ?? undefined, timeoutMs);
+  }
+
+  /** Open a fresh tab inside Doppel's tab group and make it this session's target. */
+  async openTab(url = "about:blank"): Promise<number> {
+    const { tabId } = await this.bridge.newTab(url);
+    this.currentTab = tabId;
+    await this.bridge.attach(tabId);
+    return tabId;
+  }
+
   private async ensureAttached(): Promise<number> {
-    const { tabId } = await this.bridge.attach();
-    this.attachedTab = tabId;
+    // No session tab yet -> create one in the Doppel group. We never adopt the
+    // user's active tab implicitly.
+    if (this.currentTab == null) return this.openTab("about:blank");
+    const { tabId } = await this.bridge.attach(this.currentTab);
+    this.currentTab = tabId;
     return tabId;
   }
 
@@ -102,7 +120,7 @@ export class Doppel {
     return new Promise((resolve, reject) => {
       const onEvt = (m: CdpEvent) => {
         if (m.method !== method) return;
-        if (this.attachedTab != null && m.tabId !== this.attachedTab) return;
+        if (this.currentTab != null && m.tabId !== this.currentTab) return;
         cleanup();
         resolve(m.params);
       };
@@ -120,9 +138,9 @@ export class Doppel {
 
   async navigate(url: string): Promise<{ url: string }> {
     await this.ensureAttached();
-    await this.bridge.cdp("Page.enable");
+    await this.cdp("Page.enable");
     const loaded = this.waitForEvent("Page.loadEventFired", 30000).catch(() => undefined);
-    await this.bridge.cdp("Page.navigate", { url });
+    await this.cdp("Page.navigate", { url });
     await loaded;
     // Read the resolved URL without touching Runtime.
     const hist = await this.bridge
@@ -134,10 +152,10 @@ export class Doppel {
 
   async snapshot(): Promise<string> {
     await this.ensureAttached();
-    await this.bridge.cdp("DOM.enable").catch(() => undefined);
-    await this.bridge.cdp("Accessibility.enable").catch(() => undefined);
+    await this.cdp("DOM.enable").catch(() => undefined);
+    await this.cdp("Accessibility.enable").catch(() => undefined);
 
-    const { nodes } = await this.bridge.cdp<{ nodes: AXNode[] }>("Accessibility.getFullAXTree", {});
+    const { nodes } = await this.cdp<{ nodes: AXNode[] }>("Accessibility.getFullAXTree", {});
     this.snapshotMap.clear();
 
     const lines: string[] = [];
@@ -170,16 +188,16 @@ export class Doppel {
       throw new Error(`unknown ref ${ref}; take a doppel_snapshot first`);
     }
     await this.ensureAttached();
-    await this.bridge.cdp("DOM.scrollIntoViewIfNeeded", { backendNodeId }).catch(() => undefined);
+    await this.cdp("DOM.scrollIntoViewIfNeeded", { backendNodeId }).catch(() => undefined);
 
-    const box = await this.bridge.cdp<{ model: { content: number[] } }>("DOM.getBoxModel", { backendNodeId });
+    const box = await this.cdp<{ model: { content: number[] } }>("DOM.getBoxModel", { backendNodeId });
     const q = box.model.content; // [x1,y1, x2,y2, x3,y3, x4,y4]
     const x = (q[0] + q[2] + q[4] + q[6]) / 4;
     const y = (q[1] + q[3] + q[5] + q[7]) / 4;
 
     // Trusted native events: move, press, release.
-    await this.bridge.cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
-    await this.bridge.cdp("Input.dispatchMouseEvent", {
+    await this.cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+    await this.cdp("Input.dispatchMouseEvent", {
       type: "mousePressed",
       x,
       y,
@@ -187,7 +205,7 @@ export class Doppel {
       buttons: 1,
       clickCount: 1,
     });
-    await this.bridge.cdp("Input.dispatchMouseEvent", {
+    await this.cdp("Input.dispatchMouseEvent", {
       type: "mouseReleased",
       x,
       y,
@@ -205,14 +223,14 @@ export class Doppel {
     }
     await this.ensureAttached();
     // Focus so the trusted key events land in the right element.
-    await this.bridge.cdp("DOM.focus", { backendNodeId });
+    await this.cdp("DOM.focus", { backendNodeId });
 
     const lo = opts.delayMin ?? 45;
     const hi = opts.delayMax ?? 120;
     for (const ch of text) {
       const e = keyEventForChar(ch);
-      await this.bridge.cdp("Input.dispatchKeyEvent", { type: "keyDown", ...e });
-      await this.bridge.cdp("Input.dispatchKeyEvent", { type: "keyUp", ...e });
+      await this.cdp("Input.dispatchKeyEvent", { type: "keyDown", ...e });
+      await this.cdp("Input.dispatchKeyEvent", { type: "keyUp", ...e });
       await delay(lo + Math.random() * Math.max(0, hi - lo));
     }
     return { typed: [...text].length };
@@ -231,15 +249,15 @@ export class Doppel {
       nativeVirtualKeyCode: k.keyCode,
       ...(k.text ? { text: k.text } : {}),
     };
-    await this.bridge.cdp("Input.dispatchKeyEvent", { type: "keyDown", ...base });
-    await this.bridge.cdp("Input.dispatchKeyEvent", { type: "keyUp", ...base });
+    await this.cdp("Input.dispatchKeyEvent", { type: "keyDown", ...base });
+    await this.cdp("Input.dispatchKeyEvent", { type: "keyUp", ...base });
     return { key: name };
   }
 
   /** Diagnostics only (stealth self-check). NOT used by snapshot/click. */
   async evalForDiagnostics(expression: string): Promise<unknown> {
     await this.ensureAttached();
-    const r = await this.bridge.cdp<{ result?: { value?: unknown } }>("Runtime.evaluate", {
+    const r = await this.cdp<{ result?: { value?: unknown } }>("Runtime.evaluate", {
       expression,
       returnByValue: true,
     });

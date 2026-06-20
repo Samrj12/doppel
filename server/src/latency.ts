@@ -34,8 +34,8 @@ async function main() {
 
   const w = new Doppel(bridge);
 
-  // Use a scratch tab so we don't disturb whatever you're doing.
-  const { tabId } = await timed("newTab", () => bridge.newTab("about:blank"));
+  // Open a scratch tab inside Doppel's own tab group so we never touch your tabs.
+  const tabId = await timed("openTab (Doppel group)", () => w.openTab("about:blank"));
   console.log(`  -> scratch tabId ${tabId}\n`);
 
   await timed("navigate example.com", () => w.navigate("https://example.com/"));

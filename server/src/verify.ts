@@ -32,7 +32,7 @@ async function main() {
   console.log("[doppel] extension connected\n");
 
   const d = new Doppel(bridge);
-  await bridge.newTab("about:blank");
+  await d.openTab("about:blank");
   await d.navigate(TARGET);
 
   const snap1 = await d.snapshot();

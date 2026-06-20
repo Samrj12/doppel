@@ -3,7 +3,7 @@
   "name": "Doppel Bridge",
   "version": "0.1.0",
   "description": "A CDP bridge into your real Chrome/Edge profile for fast, stealthy browser automation.",
-  "permissions": ["debugger", "tabs", "alarms", "storage"],
+  "permissions": ["debugger", "tabs", "tabGroups", "alarms", "storage"],
   "host_permissions": ["<all_urls>"],
   "background": {
     "service_worker": "background.js"

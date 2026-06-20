@@ -225,7 +225,7 @@ export class Bridge extends EventEmitter {
   listTabs(): Promise<TabInfo[]> {
     return this.request("listTabs");
   }
-  newTab(url: string): Promise<{ tabId: number }> {
+  newTab(url: string): Promise<{ tabId: number; groupId?: number }> {
     return this.request("newTab", { url });
   }
   attach(tabId?: number): Promise<{ tabId: number }> {
