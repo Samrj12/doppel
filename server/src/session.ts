@@ -174,6 +174,41 @@ export class TabSession {
     return { url: finalUrl };
   }
 
+  // Back/forward by jumping to the adjacent navigation-history entry.
+  private async historyGo(delta: number): Promise<{ url: string }> {
+    await this.ensureAttached();
+    await this.cdp("Page.enable");
+    const hist = await this.cdp<{ currentIndex: number; entries: Array<{ id: number; url: string }> }>(
+      "Page.getNavigationHistory"
+    );
+    const target = hist.entries[hist.currentIndex + delta];
+    if (!target) throw new Error(delta < 0 ? "no page to go back to" : "no page to go forward to");
+    const loaded = this.waitForEvent("Page.loadEventFired", 30000).catch(() => undefined);
+    await this.cdp("Page.navigateToHistoryEntry", { entryId: target.id });
+    await loaded;
+    return { url: target.url };
+  }
+
+  async goBack(): Promise<{ url: string }> {
+    return this.historyGo(-1);
+  }
+
+  async goForward(): Promise<{ url: string }> {
+    return this.historyGo(1);
+  }
+
+  async reload(ignoreCache = false): Promise<{ url: string }> {
+    await this.ensureAttached();
+    await this.cdp("Page.enable");
+    const loaded = this.waitForEvent("Page.loadEventFired", 30000).catch(() => undefined);
+    await this.cdp("Page.reload", { ignoreCache });
+    await loaded;
+    const hist = await this.cdp<{ currentIndex: number; entries: Array<{ url: string }> }>(
+      "Page.getNavigationHistory"
+    ).catch(() => null);
+    return { url: hist?.entries?.[hist.currentIndex]?.url ?? "" };
+  }
+
   async snapshot(): Promise<string> {
     await this.ensureAttached();
     await this.cdp("DOM.enable").catch(() => undefined);

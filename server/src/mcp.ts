@@ -11,68 +11,111 @@ import { getToken, tokenPath } from "./auth";
 
 const PORT = Number(process.env.DOPPEL_PORT ?? 9333);
 
+// D4: after an action, give the agent the fresh page state in the SAME tool call
+// (default on), so it doesn't need a separate snapshot round-trip. A short settle
+// lets the post-action DOM update before we read it.
+const SETTLE_MS = 200;
+type ToolText = { content: Array<{ type: "text"; text: string }> };
+
+function textResult(text: string): ToolText {
+  return { content: [{ type: "text", text }] };
+}
+
+async function withSnapshot(doppel: Doppel, text: string, includeSnapshot: boolean): Promise<ToolText> {
+  if (!includeSnapshot) return textResult(text);
+  await new Promise((r) => setTimeout(r, SETTLE_MS));
+  let snap: string;
+  try {
+    snap = await doppel.snapshot();
+  } catch (e) {
+    snap = `(snapshot unavailable: ${(e as Error).message})`;
+  }
+  return textResult(`${text}\n\n--- page snapshot ---\n${snap}`);
+}
+
 async function main() {
   const token = getToken();
   const bridge = new Bridge(PORT, token);
   const doppel = new Doppel(bridge);
   const server = new McpServer({ name: "doppel", version: "0.1.0" });
 
+  const ready = () => bridge.waitForExtension(30000);
+
   server.registerTool(
     "doppel_status",
     {
-      description:
-        "Check whether the Doppel browser extension is connected. Call this first if other tools error out.",
+      description: "Check whether the Doppel browser extension is connected. Call this first if other tools error out.",
       inputSchema: {},
     },
-    async () => ({
-      content: [
-        {
-          type: "text" as const,
-          text: bridge.connected
-            ? "Extension connected and ready."
-            : `Extension NOT connected. Bridge is listening on ws://127.0.0.1:${PORT}. Load the Doppel extension in Chrome/Edge.`,
-        },
-      ],
-    })
+    async () =>
+      textResult(
+        bridge.connected
+          ? "Extension connected and ready."
+          : `Extension NOT connected. Bridge is listening on ws://127.0.0.1:${PORT}. Load the Doppel extension in Chrome/Edge and paste the auth token.`
+      )
   );
+
+  // --- Navigation -----------------------------------------------------------
 
   server.registerTool(
     "doppel_navigate",
     {
-      description: "Navigate the active browser tab to a URL and wait for it to load. Returns the final URL.",
-      inputSchema: { url: z.string().describe("Absolute URL, e.g. https://example.com") },
+      description:
+        "Navigate the active tab: go to a URL, or go back/forward/reload. Waits for load. Returns the final URL plus a fresh page snapshot (by default).",
+      inputSchema: {
+        type: z.enum(["url", "back", "forward", "reload"]).optional().describe("Navigation type. Default 'url'."),
+        url: z.string().optional().describe("Absolute URL (required when type is 'url')."),
+        includeSnapshot: z.boolean().optional().describe("Return a fresh snapshot after navigating. Default true."),
+      },
     },
-    async ({ url }) => {
-      await bridge.waitForExtension(30000);
-      const r = await doppel.navigate(url);
-      return { content: [{ type: "text" as const, text: `Navigated to ${r.url}` }] };
+    async ({ type, url, includeSnapshot }) => {
+      await ready();
+      const t = type ?? "url";
+      let r: { url: string };
+      if (t === "url") {
+        if (!url) throw new Error("url is required when type is 'url'");
+        r = await doppel.navigate(url);
+      } else if (t === "back") {
+        r = await doppel.goBack();
+      } else if (t === "forward") {
+        r = await doppel.goForward();
+      } else {
+        r = await doppel.reload();
+      }
+      return withSnapshot(doppel, `Now at ${r.url}`, includeSnapshot ?? true);
     }
   );
+
+  // --- Perception -----------------------------------------------------------
 
   server.registerTool(
     "doppel_snapshot",
     {
       description:
-        "Capture a structured accessibility snapshot of the current page. Returns a list of actionable elements, each tagged with a [ref] number to use with doppel_click. Fast: no screenshot.",
+        "Capture a structured accessibility snapshot of the current page. Returns actionable elements, each tagged with a [ref] for doppel_click/doppel_type. Fast: no screenshot.",
       inputSchema: {},
     },
     async () => {
-      await bridge.waitForExtension(30000);
-      const text = await doppel.snapshot();
-      return { content: [{ type: "text" as const, text }] };
+      await ready();
+      return textResult(await doppel.snapshot());
     }
   );
+
+  // --- Actuation (auto-return a fresh snapshot by default) ------------------
 
   server.registerTool(
     "doppel_click",
     {
-      description: "Click an element by its [ref] number from the most recent doppel_snapshot. Uses trusted native input.",
-      inputSchema: { ref: z.number().int().describe("The [ref] number shown by doppel_snapshot") },
+      description: "Click an element by its [ref] from the latest snapshot. Waits until it's actionable, then uses trusted native input.",
+      inputSchema: {
+        ref: z.number().int().describe("The [ref] number from a snapshot"),
+        includeSnapshot: z.boolean().optional().describe("Return a fresh snapshot after clicking. Default true."),
+      },
     },
-    async ({ ref }) => {
-      await bridge.waitForExtension(30000);
+    async ({ ref, includeSnapshot }) => {
+      await ready();
       const r = await doppel.click(ref);
-      return { content: [{ type: "text" as const, text: `Clicked [${r.clicked}] at (${r.x.toFixed(0)}, ${r.y.toFixed(0)})` }] };
+      return withSnapshot(doppel, `Clicked [${r.clicked}] at (${r.x.toFixed(0)}, ${r.y.toFixed(0)})`, includeSnapshot ?? true);
     }
   );
 
@@ -80,29 +123,99 @@ async function main() {
     "doppel_type",
     {
       description:
-        "Type text into an element by its [ref] from the latest doppel_snapshot, using trusted native key events (works with React/controlled inputs).",
+        "Type text into an element by its [ref]. Waits until actionable, focuses it, and inserts trusted text (works with React/controlled inputs).",
       inputSchema: {
-        ref: z.number().int().describe("The [ref] of the input/textarea from doppel_snapshot"),
+        ref: z.number().int().describe("The [ref] of the input/textarea from a snapshot"),
         text: z.string().describe("The text to type"),
+        includeSnapshot: z.boolean().optional().describe("Return a fresh snapshot after typing. Default true."),
       },
     },
-    async ({ ref, text }) => {
-      await bridge.waitForExtension(30000);
+    async ({ ref, text, includeSnapshot }) => {
+      await ready();
       const r = await doppel.type(ref, text);
-      return { content: [{ type: "text" as const, text: `Typed ${r.typed} chars into [${ref}]` }] };
+      return withSnapshot(doppel, `Typed ${r.typed} chars into [${ref}]`, includeSnapshot ?? true);
     }
   );
 
   server.registerTool(
     "doppel_press_key",
     {
-      description: "Press a single special key (Enter, Tab, Backspace, Delete, Escape, Arrow keys) via trusted native input.",
-      inputSchema: { key: z.string().describe("Key name, e.g. Enter, Tab, ArrowDown") },
+      description: "Press a special key (Enter, Tab, Backspace, Delete, Escape, Arrow keys) via trusted native input.",
+      inputSchema: {
+        key: z.string().describe("Key name, e.g. Enter, Tab, ArrowDown"),
+        includeSnapshot: z.boolean().optional().describe("Return a fresh snapshot after the keypress. Default true."),
+      },
     },
-    async ({ key }) => {
-      await bridge.waitForExtension(30000);
+    async ({ key, includeSnapshot }) => {
+      await ready();
       const r = await doppel.pressKey(key);
-      return { content: [{ type: "text" as const, text: `Pressed ${r.key}` }] };
+      return withSnapshot(doppel, `Pressed ${r.key}`, includeSnapshot ?? true);
+    }
+  );
+
+  // --- Multi-tab ------------------------------------------------------------
+
+  server.registerTool(
+    "doppel_list_tabs",
+    {
+      description: "List the tabs Doppel controls (its tab group), with URLs and which is active.",
+      inputSchema: {},
+    },
+    async () => {
+      await ready();
+      const tabs = await doppel.listTabs();
+      if (!tabs.length) return textResult("No Doppel tabs open. Use doppel_new_tab or doppel_navigate.");
+      const text = tabs
+        .map((t) => `${t.active ? "*" : " "} [tab ${t.tabId}] ${(t.title ?? "").trim()} ${t.url ?? ""}`.trimEnd())
+        .join("\n");
+      return textResult(text);
+    }
+  );
+
+  server.registerTool(
+    "doppel_new_tab",
+    {
+      description: "Open a new tab in Doppel's group (background, no focus stealing) and make it active. Optionally load a URL.",
+      inputSchema: {
+        url: z.string().optional().describe("URL to load. Default about:blank."),
+        includeSnapshot: z.boolean().optional().describe("Return a snapshot after opening. Default true."),
+      },
+    },
+    async ({ url, includeSnapshot }) => {
+      await ready();
+      const tabId = await doppel.openTab("about:blank");
+      let dest = "about:blank";
+      if (url) dest = (await doppel.navigate(url)).url;
+      return withSnapshot(doppel, `Opened tab ${tabId} at ${dest}`, includeSnapshot ?? true);
+    }
+  );
+
+  server.registerTool(
+    "doppel_select_tab",
+    {
+      description: "Switch the active tab to another tab Doppel controls (tabId from doppel_list_tabs).",
+      inputSchema: {
+        tabId: z.number().int().describe("The tab id from doppel_list_tabs"),
+        includeSnapshot: z.boolean().optional().describe("Return a snapshot of the newly active tab. Default true."),
+      },
+    },
+    async ({ tabId, includeSnapshot }) => {
+      await ready();
+      doppel.selectTab(tabId);
+      return withSnapshot(doppel, `Active tab is now ${tabId}`, includeSnapshot ?? true);
+    }
+  );
+
+  server.registerTool(
+    "doppel_close_tab",
+    {
+      description: "Close a tab Doppel controls and drop its session.",
+      inputSchema: { tabId: z.number().int().describe("The tab id from doppel_list_tabs") },
+    },
+    async ({ tabId }) => {
+      await ready();
+      await doppel.closeTab(tabId);
+      return textResult(`Closed tab ${tabId}`);
     }
   );
 

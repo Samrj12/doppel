@@ -48,6 +48,14 @@ export class Doppel {
     return [...this.sessions.keys()];
   }
 
+  /** Rich list of the tabs Doppel controls (url/title/active), for the agent. */
+  async listTabs(): Promise<Array<{ tabId: number; url?: string; title?: string; active: boolean }>> {
+    const all = await this.bridge.listTabs();
+    return all
+      .filter((t) => this.sessions.has(t.id))
+      .map((t) => ({ tabId: t.id, url: t.url, title: t.title, active: t.id === this.activeTabId }));
+  }
+
   /** Switch the active tab to another session Doppel already controls. */
   selectTab(tabId: number): void {
     if (!this.sessions.has(tabId)) {
@@ -67,6 +75,15 @@ export class Doppel {
 
   async navigate(url: string): Promise<{ url: string }> {
     return (await this.active()).navigate(url);
+  }
+  async goBack(): Promise<{ url: string }> {
+    return (await this.active()).goBack();
+  }
+  async goForward(): Promise<{ url: string }> {
+    return (await this.active()).goForward();
+  }
+  async reload(ignoreCache?: boolean): Promise<{ url: string }> {
+    return (await this.active()).reload(ignoreCache);
   }
   async snapshot(): Promise<string> {
     return (await this.active()).snapshot();
