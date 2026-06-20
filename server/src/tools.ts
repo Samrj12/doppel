@@ -182,57 +182,46 @@ export class Doppel {
     return lines.join("\n") || "(no actionable elements found)";
   }
 
+  // Trusted native click at the center of a node's box. Shared by click() and
+  // type() (typing focuses the field with a real click). Fail-fast 5s timeouts
+  // so a stalled CDP call surfaces in seconds, not 15.
+  private async clickBackendNode(backendNodeId: number): Promise<{ x: number; y: number }> {
+    await this.cdp("DOM.scrollIntoViewIfNeeded", { backendNodeId }, 5000).catch(() => undefined);
+
+    const box = await this.cdp<{ model: { content: number[] } }>("DOM.getBoxModel", { backendNodeId }, 5000);
+    const q = box.model.content; // [x1,y1, x2,y2, x3,y3, x4,y4]
+    const x = (q[0] + q[2] + q[4] + q[6]) / 4;
+    const y = (q[1] + q[3] + q[5] + q[7]) / 4;
+
+    await this.cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x, y }, 5000);
+    await this.cdp("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1 }, 5000);
+    await this.cdp("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", buttons: 1, clickCount: 1 }, 5000);
+    return { x, y };
+  }
+
   async click(ref: number): Promise<{ clicked: number; x: number; y: number }> {
     const backendNodeId = this.snapshotMap.get(ref);
     if (backendNodeId == null) {
       throw new Error(`unknown ref ${ref}; take a doppel_snapshot first`);
     }
     await this.ensureAttached();
-    await this.cdp("DOM.scrollIntoViewIfNeeded", { backendNodeId }).catch(() => undefined);
-
-    const box = await this.cdp<{ model: { content: number[] } }>("DOM.getBoxModel", { backendNodeId });
-    const q = box.model.content; // [x1,y1, x2,y2, x3,y3, x4,y4]
-    const x = (q[0] + q[2] + q[4] + q[6]) / 4;
-    const y = (q[1] + q[3] + q[5] + q[7]) / 4;
-
-    // Trusted native events: move, press, release.
-    await this.cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
-    await this.cdp("Input.dispatchMouseEvent", {
-      type: "mousePressed",
-      x,
-      y,
-      button: "left",
-      buttons: 1,
-      clickCount: 1,
-    });
-    await this.cdp("Input.dispatchMouseEvent", {
-      type: "mouseReleased",
-      x,
-      y,
-      button: "left",
-      buttons: 1,
-      clickCount: 1,
-    });
+    const { x, y } = await this.clickBackendNode(backendNodeId);
     return { clicked: ref, x, y };
   }
 
-  async type(ref: number, text: string, opts: { delayMin?: number; delayMax?: number } = {}): Promise<{ typed: number }> {
+  async type(ref: number, text: string): Promise<{ typed: number }> {
     const backendNodeId = this.snapshotMap.get(ref);
     if (backendNodeId == null) {
       throw new Error(`unknown ref ${ref}; take a doppel_snapshot first`);
     }
     await this.ensureAttached();
-    // Focus so the trusted key events land in the right element.
-    await this.cdp("DOM.focus", { backendNodeId });
-
-    const lo = opts.delayMin ?? 45;
-    const hi = opts.delayMax ?? 120;
-    for (const ch of text) {
-      const e = keyEventForChar(ch);
-      await this.cdp("Input.dispatchKeyEvent", { type: "keyDown", ...e });
-      await this.cdp("Input.dispatchKeyEvent", { type: "keyUp", ...e });
-      await delay(lo + Math.random() * Math.max(0, hi - lo));
-    }
+    // Focus the field with a real trusted click (more reliable than DOM.focus,
+    // which can hang for AX-sourced nodes, and more human).
+    await this.clickBackendNode(backendNodeId);
+    // One trusted insertion: fires a trusted `input` event (so React/controlled
+    // inputs update), and can't hang or half-fill mid-string the way per-key
+    // dispatch can. A humanized per-key "stealth typing" mode is a follow-up.
+    await this.cdp("Input.insertText", { text }, 5000);
     return { typed: [...text].length };
   }
 
@@ -249,8 +238,8 @@ export class Doppel {
       nativeVirtualKeyCode: k.keyCode,
       ...(k.text ? { text: k.text } : {}),
     };
-    await this.cdp("Input.dispatchKeyEvent", { type: "keyDown", ...base });
-    await this.cdp("Input.dispatchKeyEvent", { type: "keyUp", ...base });
+    await this.cdp("Input.dispatchKeyEvent", { type: "keyDown", ...base }, 5000);
+    await this.cdp("Input.dispatchKeyEvent", { type: "keyUp", ...base }, 5000);
     return { key: name };
   }
 

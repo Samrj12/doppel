@@ -9,6 +9,9 @@ import { Bridge } from "./bridge";
 import { Doppel } from "./tools";
 import { getToken, tokenPath } from "./auth";
 
+// Verbose bridge logging for this diagnostic run (socket lifecycle + per-CDP timing).
+process.env.DOPPEL_DEBUG = process.env.DOPPEL_DEBUG ?? "1";
+
 const PORT = Number(process.env.DOPPEL_PORT ?? 9333);
 const TARGET = "https://demo.playwright.dev/todomvc/";
 const TODO = "buy milk via Doppel";

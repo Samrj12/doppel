@@ -40,6 +40,15 @@ export class Bridge extends EventEmitter {
   private pingTimer: NodeJS.Timeout | null = null;
   private token: string;
   private readonly authTimeoutMs = 3000;
+  private readonly startedAt = performance.now();
+  private readonly debug = !!process.env.DOPPEL_DEBUG;
+
+  // Timestamped diagnostic log to stderr (gated on DOPPEL_DEBUG). The relative
+  // timestamp lets us correlate socket lifecycle events with CDP-call timings
+  // even if stdout/stderr interleave.
+  private dlog(msg: string): void {
+    if (this.debug) console.error(`[doppel +${(performance.now() - this.startedAt).toFixed(0)}ms] ${msg}`);
+  }
 
   constructor(port = 9333, token = "") {
     super();
@@ -71,6 +80,7 @@ export class Bridge extends EventEmitter {
     // A fresh socket is untrusted until it proves the token. We do NOT touch the
     // currently-adopted socket until this one authenticates, so an unauthenticated
     // connection can't knock the real extension offline.
+    this.dlog("ws: socket opened (pre-auth)");
     let authed = false;
     const authTimer = setTimeout(() => {
       if (!authed) {
@@ -93,6 +103,7 @@ export class Bridge extends EventEmitter {
         if (m && m.type === "auth" && typeof m.token === "string" && this.token && safeEqual(m.token, this.token)) {
           authed = true;
           clearTimeout(authTimer);
+          this.dlog("ws: authenticated");
           try {
             ws.send(JSON.stringify({ type: "auth_ok" }));
           } catch {
@@ -131,9 +142,14 @@ export class Bridge extends EventEmitter {
       }
     }
     this.sock = ws;
+    this.dlog("ws: socket adopted (live)");
     ws.on("close", () => {
+      this.dlog("ws: socket CLOSED");
       if (this.sock === ws) {
         this.sock = null;
+        // Anything in flight on this socket can never be answered now; fail it
+        // fast instead of letting each call hang to its timeout.
+        this.failAllPending("bridge socket disconnected mid-request");
         this.emit("disconnected");
       }
     });
@@ -154,6 +170,14 @@ export class Bridge extends EventEmitter {
         }
       }
     }, 20000);
+  }
+
+  private failAllPending(reason: string): void {
+    for (const [, p] of this.pending) {
+      clearTimeout(p.timer);
+      p.reject(new Error(reason));
+    }
+    this.pending.clear();
   }
 
   private onMessage(raw: string) {
@@ -202,14 +226,14 @@ export class Bridge extends EventEmitter {
     });
   }
 
-  private request<T = unknown>(op: string, fields: Record<string, unknown> = {}, timeoutMs = 15000): Promise<T> {
+  private request<T = unknown>(op: string, fields: Record<string, unknown> = {}, timeoutMs = 15000, label = op): Promise<T> {
     if (!this.connected) return Promise.reject(new Error("extension not connected"));
     const id = this.nextId++;
     const payload = JSON.stringify({ id, op, ...fields });
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
-        reject(new Error(`bridge request '${op}' timed out after ${timeoutMs}ms`));
+        reject(new Error(`bridge request '${label}' timed out after ${timeoutMs}ms (socket ${this.connected ? "STILL connected" : "DISCONNECTED"})`));
       }, timeoutMs);
       this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject, timer });
       try {
@@ -235,7 +259,18 @@ export class Bridge extends EventEmitter {
     return this.request("detach", { tabId });
   }
   cdp<T = unknown>(method: string, params: Record<string, unknown> = {}, tabId?: number, timeoutMs = 15000): Promise<T> {
-    return this.request<T>("cdp", { method, params, tabId }, timeoutMs);
+    const t0 = performance.now();
+    this.dlog(`cdp -> ${method}${tabId != null ? ` (tab ${tabId})` : ""}`);
+    return this.request<T>("cdp", { method, params, tabId }, timeoutMs, `cdp ${method}`).then(
+      (r) => {
+        this.dlog(`cdp <- ${method} ok ${(performance.now() - t0).toFixed(0)}ms`);
+        return r;
+      },
+      (e) => {
+        this.dlog(`cdp xx ${method} FAILED ${(performance.now() - t0).toFixed(0)}ms`);
+        throw e;
+      }
+    );
   }
 
   close() {

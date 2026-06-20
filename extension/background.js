@@ -32,28 +32,39 @@ async function connect() {
     return;
   }
 
+  // Never stack connections. A second socket opened while one is already
+  // connecting/open was the cause of the reconnect storm (duplicate sockets +
+  // the server closing the previous one => endless churn).
+  if (ws && (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN)) {
+    return;
+  }
+
   authed = false;
+  let sock;
   try {
-    ws = new WebSocket(WS_URL);
+    sock = new WebSocket(WS_URL);
   } catch (e) {
     scheduleReconnect();
     return;
   }
+  ws = sock;
 
-  ws.onopen = () => {
+  sock.onopen = () => {
     reconnectDelay = 500;
     // Auth must be the very first frame.
-    ws.send(JSON.stringify({ type: "auth", token }));
+    sock.send(JSON.stringify({ type: "auth", token }));
   };
-  ws.onclose = () => {
+  sock.onclose = () => {
+    if (ws !== sock) return; // a stale socket closed; ignore it
     authed = false;
     ws = null;
     scheduleReconnect();
   };
-  ws.onerror = () => {
-    // onclose will follow and handle reconnect
+  sock.onerror = () => {
+    // onclose will follow and handle reconnect for the current socket
   };
-  ws.onmessage = (ev) => {
+  sock.onmessage = (ev) => {
+    if (ws !== sock) return; // ignore traffic from a stale socket
     if (!authed) {
       handleAuthMessage(ev.data);
       return;
@@ -174,7 +185,9 @@ async function ensureTabInGroup(tabId) {
 }
 
 async function newTab(url) {
-  const tab = await chrome.tabs.create({ url: url || "about:blank", active: true });
+  // active:false so automation never steals the user's focus. CDP input still
+  // reaches the tab's renderer; the user can click the "Doppel" group to watch.
+  const tab = await chrome.tabs.create({ url: url || "about:blank", active: false });
   const groupId = await ensureTabInGroup(tab.id);
   return { tabId: tab.id, groupId };
 }
