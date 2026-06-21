@@ -392,6 +392,48 @@ export class TabSession {
     return { key: name };
   }
 
+  async hover(ref: number): Promise<{ hovered: number; x: number; y: number }> {
+    await this.ensureAttached();
+    const backendNodeId = this.requireRef(ref);
+    const { x, y } = await this.waitActionable(backendNodeId);
+    await this.cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x, y }, 12000);
+    return { hovered: ref, x, y };
+  }
+
+  // Poll the accessibility tree until `text` appears (or timeout). AX names cover
+  // most visible text, so this avoids injecting page JS. Returns whether it showed.
+  async waitForText(text: string, timeoutMs = 10000): Promise<boolean> {
+    await this.ensureAttached();
+    await this.cdp("Accessibility.enable").catch(() => undefined);
+    const needle = text.toLowerCase();
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const tree = await this.cdp<{ nodes: AXNode[] }>("Accessibility.getFullAXTree", {}).catch(() => null);
+      if (tree?.nodes) {
+        for (const n of tree.nodes) {
+          const name = typeof n.name?.value === "string" ? n.name.value.toLowerCase() : "";
+          const val = typeof n.value?.value === "string" ? n.value.value.toLowerCase() : "";
+          if (name.includes(needle) || val.includes(needle)) return true;
+        }
+      }
+      await delay(200);
+    }
+    return false;
+  }
+
+  async screenshot(
+    opts: { fullPage?: boolean; format?: "png" | "jpeg" | "webp"; quality?: number } = {}
+  ): Promise<{ data: string; format: "png" | "jpeg" | "webp" }> {
+    await this.ensureAttached();
+    const format = opts.format ?? "png";
+    const params: Record<string, unknown> = { format, captureBeyondViewport: !!opts.fullPage };
+    if ((format === "jpeg" || format === "webp") && opts.quality != null) {
+      params.quality = Math.max(0, Math.min(100, Math.round(opts.quality)));
+    }
+    const r = await this.cdp<{ data: string }>("Page.captureScreenshot", params, 15000);
+    return { data: r.data, format };
+  }
+
   /** Diagnostics only (stealth self-check). NOT used by the snapshot/click hot path. */
   async evalForDiagnostics(expression: string): Promise<unknown> {
     await this.ensureAttached();

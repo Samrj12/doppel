@@ -33,6 +33,20 @@ async function withSnapshot(doppel: Doppel, text: string, includeSnapshot: boole
   return textResult(`${text}\n\n--- page snapshot ---\n${snap}`);
 }
 
+// Security: only allow navigating to web/about URLs. Blocks file://, chrome://,
+// devtools://, etc. that could read local files or hit privileged surfaces.
+function assertSafeUrl(url: string): void {
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    throw new Error(`invalid URL: ${JSON.stringify(url)}`);
+  }
+  if (!["http:", "https:", "about:"].includes(u.protocol)) {
+    throw new Error(`blocked URL scheme '${u.protocol}' - only http, https, about are allowed`);
+  }
+}
+
 async function main() {
   const token = getToken();
   const bridge = new Bridge(PORT, token);
@@ -74,6 +88,7 @@ async function main() {
       let r: { url: string };
       if (t === "url") {
         if (!url) throw new Error("url is required when type is 'url'");
+        assertSafeUrl(url);
         r = await doppel.navigate(url);
       } else if (t === "back") {
         r = await doppel.goBack();
@@ -185,7 +200,10 @@ async function main() {
       await ready();
       const tabId = await doppel.openTab("about:blank");
       let dest = "about:blank";
-      if (url) dest = (await doppel.navigate(url)).url;
+      if (url) {
+        assertSafeUrl(url);
+        dest = (await doppel.navigate(url)).url;
+      }
       return withSnapshot(doppel, `Opened tab ${tabId} at ${dest}`, includeSnapshot ?? true);
     }
   );
@@ -216,6 +234,100 @@ async function main() {
       await ready();
       await doppel.closeTab(tabId);
       return textResult(`Closed tab ${tabId}`);
+    }
+  );
+
+  // --- More actuation + perception ------------------------------------------
+
+  server.registerTool(
+    "doppel_hover",
+    {
+      description: "Hover the mouse over an element by its [ref] (reveals menus/tooltips). Waits until it's actionable.",
+      inputSchema: {
+        ref: z.number().int().describe("The [ref] from a snapshot"),
+        includeSnapshot: z.boolean().optional().describe("Return a fresh snapshot after hovering. Default true."),
+      },
+    },
+    async ({ ref, includeSnapshot }) => {
+      await ready();
+      const r = await doppel.hover(ref);
+      return withSnapshot(doppel, `Hovered [${r.hovered}] at (${r.x.toFixed(0)}, ${r.y.toFixed(0)})`, includeSnapshot ?? true);
+    }
+  );
+
+  server.registerTool(
+    "doppel_wait_for",
+    {
+      description: "Wait until specific text appears on the page, or for a fixed time. Use after an action that loads content.",
+      inputSchema: {
+        text: z.string().optional().describe("Text to wait for (case-insensitive substring)."),
+        timeMs: z.number().int().optional().describe("Or wait a fixed number of milliseconds (max 60000)."),
+        timeoutMs: z.number().int().optional().describe("Max wait when using 'text' (default 10000)."),
+        includeSnapshot: z.boolean().optional().describe("Return a snapshot after waiting. Default true."),
+      },
+    },
+    async ({ text, timeMs, timeoutMs, includeSnapshot }) => {
+      await ready();
+      if (text) {
+        const found = await doppel.waitForText(text, timeoutMs ?? 10000);
+        return withSnapshot(
+          doppel,
+          found ? `Text "${text}" appeared.` : `Timed out waiting for "${text}".`,
+          includeSnapshot ?? true
+        );
+      }
+      if (timeMs != null) {
+        await new Promise((r) => setTimeout(r, Math.min(Math.max(timeMs, 0), 60000)));
+        return withSnapshot(doppel, `Waited ${timeMs}ms.`, includeSnapshot ?? true);
+      }
+      throw new Error("provide either 'text' or 'timeMs'");
+    }
+  );
+
+  server.registerTool(
+    "doppel_screenshot",
+    {
+      description:
+        "Screenshot the current page (PNG by default). Returns the image. Prefer doppel_snapshot (text) when possible; use this only when you need to SEE pixels.",
+      inputSchema: {
+        fullPage: z.boolean().optional().describe("Capture the full scrollable page, not just the viewport."),
+        format: z.enum(["png", "jpeg", "webp"]).optional().describe("Image format. Default png."),
+        quality: z.number().int().min(0).max(100).optional().describe("Quality 0-100 (jpeg/webp only)."),
+      },
+    },
+    async ({ fullPage, format, quality }) => {
+      await ready();
+      const r = await doppel.screenshot({ fullPage, format, quality });
+      const mimeType = r.format === "jpeg" ? "image/jpeg" : r.format === "webp" ? "image/webp" : "image/png";
+      return { content: [{ type: "image" as const, data: r.data, mimeType }] };
+    }
+  );
+
+  server.registerTool(
+    "doppel_batch",
+    {
+      description:
+        "Apply a SEQUENCE of actions (click/type/press_key/hover) in ONE call, in order - much faster than separate calls. Refs come from the latest snapshot. Stops at the first failed op. Returns one snapshot at the end.",
+      inputSchema: {
+        ops: z
+          .array(
+            z.object({
+              action: z.enum(["click", "type", "press_key", "hover"]),
+              ref: z.number().int().optional().describe("Element [ref] (click/type/hover)."),
+              text: z.string().optional().describe("Text to type (type)."),
+              key: z.string().optional().describe("Key name (press_key)."),
+            })
+          )
+          .min(1)
+          .max(50)
+          .describe("Ordered list of actions."),
+        includeSnapshot: z.boolean().optional().describe("Return a snapshot after the batch. Default true."),
+      },
+    },
+    async ({ ops, includeSnapshot }) => {
+      await ready();
+      const r = await doppel.batch(ops);
+      return withSnapshot(doppel, `Batch done (${r.done} ops): ${r.log.join(", ")}`, includeSnapshot ?? true);
     }
   );
 

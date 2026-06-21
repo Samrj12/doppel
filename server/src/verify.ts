@@ -47,10 +47,13 @@ async function main() {
   }
   console.log(`  found todo input at [${inputRef}]`);
 
+  // Use a batch (type + Enter) in one call - also tests batch on a React app.
   const t0 = performance.now();
-  await d.type(inputRef, TODO);
-  await d.pressKey("Enter");
-  console.log(`  typed + Enter in ${(performance.now() - t0).toFixed(0)}ms`);
+  await d.batch([
+    { action: "type", ref: inputRef, text: TODO },
+    { action: "press_key", key: "Enter" },
+  ]);
+  console.log(`  batch(type + Enter) in ${(performance.now() - t0).toFixed(0)}ms`);
 
   await new Promise((r) => setTimeout(r, 500));
   const snap2 = await d.snapshot();

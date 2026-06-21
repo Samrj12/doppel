@@ -53,6 +53,22 @@ async function main() {
   tabs = await d.listTabs();
   assert(tabs.length === 1 && tabs[0].tabId === t1, `closeTab dropped ${t2}, 1 left`);
 
+  // --- New Tier-1 tools (active tab t1 is on example.org) ---
+  const found = await d.waitForText("Example", 5000);
+  assert(found, `waitForText found "Example" on the page`);
+
+  const shot = await d.screenshot();
+  assert(shot.data.length > 100, `screenshot returned image data (${shot.data.length} base64 chars)`);
+
+  const snap = await d.snapshot();
+  const linkMatch = snap.match(/^\[(\d+)\] link/m);
+  if (linkMatch) {
+    await d.hover(Number(linkMatch[1]));
+    assert(true, `hover [${linkMatch[1]}] did not throw`);
+  } else {
+    console.log("  (no link to hover on this page; skipping hover)");
+  }
+
   // --- Security gate: a non-allowlisted CDP method must be rejected ---
   let blocked = false;
   try {

@@ -6,6 +6,13 @@
 import { Bridge } from "./bridge";
 import { TabSession } from "./session";
 
+export interface BatchOp {
+  action: "click" | "type" | "press_key" | "hover";
+  ref?: number;
+  text?: string;
+  key?: string;
+}
+
 export class Doppel {
   private sessions = new Map<number, TabSession>();
   private activeTabId: number | null = null;
@@ -96,6 +103,61 @@ export class Doppel {
   }
   async pressKey(name: string): Promise<{ key: string }> {
     return (await this.active()).pressKey(name);
+  }
+  async hover(ref: number): Promise<{ hovered: number; x: number; y: number }> {
+    return (await this.active()).hover(ref);
+  }
+  async waitForText(text: string, timeoutMs?: number): Promise<boolean> {
+    return (await this.active()).waitForText(text, timeoutMs);
+  }
+  async screenshot(opts?: {
+    fullPage?: boolean;
+    format?: "png" | "jpeg" | "webp";
+    quality?: number;
+  }): Promise<{ data: string; format: "png" | "jpeg" | "webp" }> {
+    return (await this.active()).screenshot(opts);
+  }
+
+  // Apply a sequence of actions in one call (fewer agent round-trips). All ops
+  // run against the same active tab, in order; stops at the first failure with a
+  // clear "which op" error.
+  async batch(ops: BatchOp[]): Promise<{ done: number; log: string[] }> {
+    const session = await this.active();
+    const log: string[] = [];
+    for (let i = 0; i < ops.length; i++) {
+      const op = ops[i];
+      try {
+        switch (op.action) {
+          case "click":
+            if (op.ref == null) throw new Error("click requires 'ref'");
+            await session.click(op.ref);
+            log.push(`click [${op.ref}]`);
+            break;
+          case "hover":
+            if (op.ref == null) throw new Error("hover requires 'ref'");
+            await session.hover(op.ref);
+            log.push(`hover [${op.ref}]`);
+            break;
+          case "type":
+            if (op.ref == null || op.text == null) throw new Error("type requires 'ref' and 'text'");
+            await session.type(op.ref, op.text);
+            log.push(`type [${op.ref}]`);
+            break;
+          case "press_key":
+            if (!op.key) throw new Error("press_key requires 'key'");
+            await session.pressKey(op.key);
+            log.push(`press ${op.key}`);
+            break;
+          default:
+            throw new Error(`unknown action '${(op as { action: string }).action}'`);
+        }
+      } catch (e) {
+        throw new Error(
+          `batch stopped at op ${i + 1}/${ops.length} (${op.action}): ${(e as Error).message}. Completed ${i}.`
+        );
+      }
+    }
+    return { done: ops.length, log };
   }
   async evalForDiagnostics(expression: string): Promise<unknown> {
     return (await this.active()).evalForDiagnostics(expression);
