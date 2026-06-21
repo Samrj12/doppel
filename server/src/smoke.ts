@@ -53,6 +53,15 @@ async function main() {
   tabs = await d.listTabs();
   assert(tabs.length === 1 && tabs[0].tabId === t1, `closeTab dropped ${t2}, 1 left`);
 
+  // --- Security gate: a non-allowlisted CDP method must be rejected ---
+  let blocked = false;
+  try {
+    await bridge.cdp("Browser.getVersion", {}, t1);
+  } catch (e) {
+    blocked = /not allowed|blocked/i.test((e as Error).message);
+  }
+  assert(blocked, "disallowed CDP (Browser.getVersion) is blocked by the security gate");
+
   // cleanup
   await d.closeTab(t1);
 

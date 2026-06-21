@@ -26,16 +26,24 @@ server and the extension is a high-value target and is treated as one.
    already-connected extension. The extension stores the token in `chrome.storage`
    (set via its options page).
 3. **Loopback binding.** The WS server binds `127.0.0.1`, never `0.0.0.0`.
-4. **Least privilege + lockfile.** Extension requests only the permissions it uses;
+4. **CDP method allowlist (extension-enforced).** The extension executes ONLY a
+   curated allowlist of CDP methods (exactly what the tools need: `Page`/`DOM`/
+   `Accessibility`/`Input` reads and trusted input). Everything else is rejected at
+   `sendCdp`, so even an authenticated-but-compromised server cannot run dangerous
+   CDP (browser-level settings, silent downloads, cookie/storage wipes). Enforced
+   closest to the powerful `chrome.debugger` API, the last line of defense.
+5. **`Runtime.evaluate` off by default.** Arbitrary page JS is the single most
+   dangerous method; it is NOT in the allowlist and only runs when the user opts
+   into "diagnostics" in the extension options (used for the stealth self-check).
+6. **Least privilege + lockfile.** Extension requests only the permissions it uses;
    `package-lock.json` is committed; deps are minimal.
 
 ## Not yet done (tracked hardening)
 
 - **Pin the extension ID.** Add a manifest `key` and allowlist the exact
   `chrome-extension://<id>` origin, instead of accepting any extension origin.
-- **CDP method allowlist.** Restrict which CDP domains/methods a client can invoke,
-  so even an authenticated-but-compromised client can't run dangerous calls
-  (downloads, persistent browser-level changes).
+- **Capability gating for Tier-2.** Network inspect (default) vs intercept (opt-in)
+  and console (opt-in), surfaced via a `doppel_capabilities` discovery tool.
 - **Idle auto-detach + audit log.** Detach `chrome.debugger` when idle and log every
   command for review.
 - **Rate limiting / payload caps** on the bridge.

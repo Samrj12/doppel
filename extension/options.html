@@ -12,11 +12,22 @@
       h3 {
         margin: 0 0 8px;
       }
-      input {
+      input[type="password"] {
         width: 100%;
         padding: 8px;
         box-sizing: border-box;
         font-family: monospace;
+      }
+      .diag {
+        margin-top: 16px;
+        border-top: 1px solid #eee;
+        padding-top: 12px;
+      }
+      .diag label {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        cursor: pointer;
       }
       button {
         margin-top: 10px;
@@ -50,6 +61,19 @@
       <button id="save">Save &amp; connect</button>
       <span id="status" class="ok"></span>
     </div>
+
+    <div class="diag">
+      <label>
+        <input id="allowEval" type="checkbox" />
+        Enable diagnostics (<code>Runtime.evaluate</code>)
+      </label>
+      <p class="muted">
+        Off by default. Allows the server to run JavaScript in the page, used only
+        for the stealth self-check (<code>npm run latency</code>). Leave off for
+        normal use; it is the most powerful CDP capability.
+      </p>
+    </div>
+
     <script src="options.js"></script>
   </body>
 </html>

@@ -15,6 +15,45 @@ let authed = false;
 let reconnectDelay = 500;
 const attached = new Set(); // tabIds we currently hold a debugger session on
 
+// SECURITY GATE: the extension executes ONLY this curated allowlist of CDP
+// methods (exactly what Doppel's tools need). Everything else is rejected, so a
+// compromised/buggy server (or anything that ever defeats the token) cannot run
+// dangerous CDP - browser-level settings, silent downloads, cookie/storage wipes.
+const ALLOWED_CDP = new Set([
+  "Page.enable",
+  "Page.navigate",
+  "Page.getNavigationHistory",
+  "Page.navigateToHistoryEntry",
+  "Page.reload",
+  "Page.captureScreenshot",
+  "DOM.enable",
+  "DOM.scrollIntoViewIfNeeded",
+  "DOM.getBoxModel",
+  "DOM.getContentQuads",
+  "DOM.getNodeForLocation",
+  "Accessibility.enable",
+  "Accessibility.getFullAXTree",
+  "Input.dispatchMouseEvent",
+  "Input.dispatchKeyEvent",
+  "Input.insertText",
+]);
+
+// Runtime.evaluate runs arbitrary JS in the page - the single most dangerous
+// method. OFF by default; only allowed when the user opts into diagnostics in
+// the extension options (used for the stealth self-check, never in production).
+let allowEval = false;
+
+async function loadDiagnosticsFlag() {
+  const { doppelAllowEval } = await chrome.storage.local.get("doppelAllowEval");
+  allowEval = !!doppelAllowEval;
+}
+
+function isCdpAllowed(method) {
+  if (ALLOWED_CDP.has(method)) return true;
+  if (allowEval && method === "Runtime.evaluate") return true;
+  return false;
+}
+
 function log(...args) {
   console.log("[doppel]", ...args);
 }
@@ -226,6 +265,9 @@ async function detach(tabId) {
 }
 
 async function sendCdp(tabId, method, params) {
+  if (!isCdpAllowed(method)) {
+    throw new Error(`CDP method blocked by Doppel security policy: ${method}`);
+  }
   const id = await resolveTabId(tabId);
   if (!attached.has(id)) await attach(id);
   // chrome.debugger.sendCommand resolves directly to the CDP result object
@@ -246,7 +288,9 @@ chrome.debugger.onDetach.addListener((source, reason) => {
 
 // Re-connect with the new token whenever it changes in options.
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area !== "local" || !changes.doppelToken) return;
+  if (area !== "local") return;
+  if (changes.doppelAllowEval) allowEval = !!changes.doppelAllowEval.newValue;
+  if (!changes.doppelToken) return;
   token = changes.doppelToken.newValue || null;
   if (ws) {
     try {
@@ -268,4 +312,5 @@ chrome.alarms.onAlarm.addListener((a) => {
   if (!ws || ws.readyState !== WebSocket.OPEN) connect();
 });
 
+loadDiagnosticsFlag();
 connect();

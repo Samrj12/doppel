@@ -40,11 +40,17 @@ async function main() {
 
   await timed("navigate example.com", () => w.navigate("https://example.com/"));
 
-  // Stealth self-check.
-  const webdriver = await w.evalForDiagnostics("navigator.webdriver");
-  const ua = await w.evalForDiagnostics("navigator.userAgent");
-  console.log(`\n  navigator.webdriver = ${JSON.stringify(webdriver)}   (want: false or undefined)`);
-  console.log(`  userAgent           = ${ua}\n`);
+  // Stealth self-check. Runtime.evaluate is gated by the security allowlist, so
+  // this needs the "diagnostics" toggle enabled in the Doppel extension options.
+  try {
+    const webdriver = await w.evalForDiagnostics("navigator.webdriver");
+    const ua = await w.evalForDiagnostics("navigator.userAgent");
+    console.log(`\n  navigator.webdriver = ${JSON.stringify(webdriver)}   (want: false or undefined)`);
+    console.log(`  userAgent           = ${ua}\n`);
+  } catch (e) {
+    console.log(`\n  stealth self-check skipped: ${(e as Error).message}`);
+    console.log(`  (enable "diagnostics" in the Doppel extension options to run it)\n`);
+  }
 
   // Snapshot timing - average of 3.
   let snap = "";
