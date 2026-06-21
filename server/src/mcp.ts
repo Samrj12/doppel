@@ -217,21 +217,42 @@ async function main() {
   server.registerTool(
     "doppel_new_tab",
     {
-      description: "Open a new tab in Doppel's group (background, no focus stealing) and make it active. Optionally load a URL.",
+      description:
+        "Open a new tab (background, no focus stealing) and make it active. Optionally load a URL. Pass `group` to name the tab group by the task's purpose (e.g. '27in Monitor'); tabs sharing a group cluster together.",
       inputSchema: {
         url: z.string().optional().describe("URL to load. Default about:blank."),
+        group: z
+          .string()
+          .optional()
+          .describe("Short purpose label for the tab group, e.g. '27in Monitor', 'Job Apply'. Defaults to 'Doppel'."),
         includeSnapshot: z.boolean().optional().describe("Return a snapshot after opening. Default true."),
       },
     },
-    async ({ url, includeSnapshot }) => {
+    async ({ url, group, includeSnapshot }) => {
       await ready();
-      const tabId = await doppel.openTab("about:blank");
+      const tabId = await doppel.openTab("about:blank", group);
       let dest = "about:blank";
       if (url) {
         assertSafeUrl(url);
         dest = (await doppel.navigate(url)).url;
       }
-      return withSnapshot(doppel, `Opened tab ${tabId} at ${dest}`, includeSnapshot ?? true);
+      return withSnapshot(doppel, `Opened tab ${tabId}${group ? ` in group "${group}"` : ""} at ${dest}`, includeSnapshot ?? true);
+    }
+  );
+
+  server.registerTool(
+    "doppel_set_group",
+    {
+      description:
+        "Name the current tab's group by the task's PURPOSE (e.g. '27in Monitor', 'Job Apply'), not the site. Call this at the start of a task so the group chip reads as what you're doing instead of 'Doppel'.",
+      inputSchema: {
+        name: z.string().describe("Short purpose label, e.g. '27in Monitor'."),
+      },
+    },
+    async ({ name }) => {
+      await ready();
+      const r = await doppel.setGroup(name);
+      return textResult(`Group named "${r.group}".`);
     }
   );
 

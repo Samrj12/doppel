@@ -13,6 +13,28 @@ export interface BatchOp {
   key?: string;
 }
 
+// Tab groups are named by TASK PURPOSE (e.g. "27in Monitor", "Job Apply"),
+// supplied by the agent. This convention cleans the label: strip junk, collapse
+// spaces, capitalize all-lowercase words (leaving "27in", "iPhone" alone), cap
+// length, fall back to "Doppel".
+const MAX_GROUP_NAME = 16;
+function formatGroupName(raw?: string): string {
+  if (!raw) return "Doppel";
+  let s = raw
+    .replace(/[^\p{L}\p{N}\s\-&+/]/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!s) return "Doppel";
+  s = s
+    .split(" ")
+    .map((w) => (/^\p{Ll}+$/u.test(w) ? w[0].toUpperCase() + w.slice(1) : w))
+    .join(" ");
+  if (s.length > MAX_GROUP_NAME) {
+    s = s.slice(0, MAX_GROUP_NAME).replace(/\s+\S*$/, "").trim() || s.slice(0, MAX_GROUP_NAME).trim();
+  }
+  return s || "Doppel";
+}
+
 export class Doppel {
   private sessions = new Map<number, TabSession>();
   private activeTabId: number | null = null;
@@ -28,14 +50,22 @@ export class Doppel {
     });
   }
 
-  /** Open a fresh tab inside Doppel's tab group and make it the active session. */
-  async openTab(url = "about:blank"): Promise<number> {
-    const { tabId } = await this.bridge.newTab(url);
+  /** Open a fresh tab in a purpose-named tab group and make it the active session. */
+  async openTab(url = "about:blank", group?: string): Promise<number> {
+    const { tabId } = await this.bridge.newTab(url, formatGroupName(group));
     const session = new TabSession(this.bridge, tabId);
     await session.attach();
     this.sessions.set(tabId, session);
     this.activeTabId = tabId;
     return tabId;
+  }
+
+  /** Name the active tab's group by task purpose (e.g. "27in Monitor"). */
+  async setGroup(name: string): Promise<{ group: string }> {
+    const session = await this.active();
+    const formatted = formatGroupName(name);
+    await this.bridge.setGroup(session.tabId, formatted);
+    return { group: formatted };
   }
 
   /** The active session, creating a tab if none exists yet (navigate-first flows). */

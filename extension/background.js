@@ -166,7 +166,10 @@ async function handleMessage(data) {
         result = await listTabs();
         break;
       case "newTab":
-        result = await newTab(msg.url);
+        result = await newTab(msg.url, msg.group);
+        break;
+      case "setGroup":
+        result = await setGroup(msg.tabId, msg.name);
         break;
       case "attach":
         result = await attach(msg.tabId);
@@ -197,38 +200,50 @@ async function listTabs() {
   }));
 }
 
-let doppelGroupId = null;
+const doppelGroups = new Map(); // purpose name -> groupId
 
-// Put a tab into Doppel's own tab group (creating or re-creating it as needed),
-// so automation tabs are visually labeled and walled off from the user's tabs.
-// Best-effort: if grouping fails, automation still works on the bare tab.
-async function ensureTabInGroup(tabId) {
+// Put a tab into a purpose-named Doppel group (creating/re-creating as needed).
+// Groups are keyed by name, so the same purpose clusters and different tasks get
+// separate purple groups. Best-effort: if grouping fails, automation still works.
+async function ensureTabInGroup(tabId, name) {
+  const groupName = (name && String(name).trim()) || "Doppel";
   try {
-    if (doppelGroupId != null) {
+    let groupId = doppelGroups.get(groupName);
+    if (groupId != null) {
       try {
-        await chrome.tabGroups.get(doppelGroupId);
+        await chrome.tabGroups.get(groupId);
       } catch {
-        doppelGroupId = null; // group was closed - recreate below
+        doppelGroups.delete(groupName); // group was closed - recreate below
+        groupId = null;
       }
     }
-    if (doppelGroupId == null) {
-      doppelGroupId = await chrome.tabs.group({ tabIds: tabId });
-      await chrome.tabGroups.update(doppelGroupId, { title: "Doppel", color: "purple" });
+    if (groupId == null) {
+      groupId = await chrome.tabs.group({ tabIds: tabId });
+      await chrome.tabGroups.update(groupId, { title: groupName, color: "purple" });
+      doppelGroups.set(groupName, groupId);
     } else {
-      await chrome.tabs.group({ groupId: doppelGroupId, tabIds: tabId });
+      await chrome.tabs.group({ groupId, tabIds: tabId });
     }
+    return groupId;
   } catch {
     // grouping unavailable - continue ungrouped
+    return null;
   }
-  return doppelGroupId;
 }
 
-async function newTab(url) {
+async function newTab(url, group) {
   // active:false so automation never steals the user's focus. CDP input still
-  // reaches the tab's renderer; the user can click the "Doppel" group to watch.
+  // reaches the tab's renderer; the user can click the group to watch.
   const tab = await chrome.tabs.create({ url: url || "about:blank", active: false });
-  const groupId = await ensureTabInGroup(tab.id);
+  const groupId = await ensureTabInGroup(tab.id, group);
   return { tabId: tab.id, groupId };
+}
+
+// Move a tab into a purpose-named group (relabels its group by task purpose).
+async function setGroup(tabId, name) {
+  const id = await resolveTabId(tabId);
+  const groupId = await ensureTabInGroup(id, name);
+  return { tabId: id, groupId };
 }
 
 async function resolveTabId(tabId) {
