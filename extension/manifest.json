@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Doppel Bridge",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "A CDP bridge into your real Chrome/Edge profile for fast, stealthy browser automation.",
   "icons": {
     "16": "icon16.png",
