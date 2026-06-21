@@ -92,8 +92,8 @@ export class Doppel {
   async reload(ignoreCache?: boolean): Promise<{ url: string }> {
     return (await this.active()).reload(ignoreCache);
   }
-  async snapshot(): Promise<string> {
-    return (await this.active()).snapshot();
+  async snapshot(opts?: { interactive?: boolean; grep?: string; offset?: number; limit?: number }): Promise<string> {
+    return (await this.active()).snapshot(opts);
   }
   async click(ref: number): Promise<{ clicked: number; x: number; y: number }> {
     return (await this.active()).click(ref);

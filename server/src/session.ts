@@ -51,7 +51,11 @@ interface AXNode {
   backendDOMNodeId?: number;
 }
 
-const MAX_SNAPSHOT_LINES = 300;
+// Container roles that are named but never directly clickable (their child
+// links/buttons are what matter). Dropped from non-interactive snapshots to cut
+// noise on dense pages (e.g. a filter sidebar of list/heading facets).
+const CONTAINER = new Set(["list", "listitem"]);
+const DEFAULT_SNAPSHOT_LIMIT = 500;
 const FRAME_MS = 24; // ~1.5 frames; poll cadence for the actionability loop
 
 // Special (non-printable) keys, with the CDP fields Chromium expects.
@@ -209,7 +213,9 @@ export class TabSession {
     return { url: hist?.entries?.[hist.currentIndex]?.url ?? "" };
   }
 
-  async snapshot(): Promise<string> {
+  async snapshot(
+    opts: { interactive?: boolean; grep?: string; offset?: number; limit?: number } = {}
+  ): Promise<string> {
     await this.ensureAttached();
     await this.cdp("DOM.enable").catch(() => undefined);
     await this.cdp("Accessibility.enable").catch(() => undefined);
@@ -217,28 +223,67 @@ export class TabSession {
     const { nodes } = await this.cdp<{ nodes: AXNode[] }>("Accessibility.getFullAXTree", {});
     this.snapshotMap.clear();
 
-    const lines: string[] = [];
+    // Pass 1: build candidates and assign STABLE refs over the whole filtered set,
+    // so grep hits and page-2 elements keep clickable refs. interactive => only
+    // actionable roles; otherwise named nodes too, minus container noise.
+    const candidates: Array<{ line: string; hay: string }> = [];
     let ref = 0;
     for (const n of nodes) {
       if (n.ignored) continue;
       const role = n.role?.value as string | undefined;
       if (!role || STRUCTURAL.has(role)) continue;
       const name = typeof n.name?.value === "string" ? (n.name!.value as string).trim() : "";
+      const value = typeof n.value?.value === "string" ? n.value.value : "";
       const isActionable = ACTIONABLE.has(role);
-      if (!isActionable && !name) continue;
+      if (opts.interactive) {
+        if (!isActionable) continue;
+      } else {
+        if (!isActionable && !name) continue;
+        if (!isActionable && CONTAINER.has(role)) continue;
+      }
       if (n.backendDOMNodeId == null) continue;
 
       ref++;
       this.snapshotMap.set(ref, n.backendDOMNodeId);
-      const val = typeof n.value?.value === "string" && n.value.value ? ` value=${JSON.stringify(n.value.value)}` : "";
+      const valStr = value ? ` value=${JSON.stringify(value)}` : "";
       const named = name ? ` ${JSON.stringify(name)}` : "";
-      lines.push(`[${ref}] ${role}${named}${val}`);
-      if (lines.length >= MAX_SNAPSHOT_LINES) {
-        lines.push(`... (truncated at ${MAX_SNAPSHOT_LINES} elements)`);
-        break;
-      }
+      candidates.push({ line: `[${ref}] ${role}${named}${valStr}`, hay: `${role} ${name} ${value}` });
     }
-    return lines.join("\n") || "(no actionable elements found)";
+
+    // Pass 2: grep (regex, case-insensitive; falls back to substring on bad pattern).
+    let filtered = candidates;
+    if (opts.grep) {
+      let re: RegExp | null = null;
+      try {
+        re = new RegExp(opts.grep, "i");
+      } catch {
+        re = null;
+      }
+      const lower = opts.grep.toLowerCase();
+      filtered = candidates.filter((c) => (re ? re.test(c.hay) : c.hay.toLowerCase().includes(lower)));
+    }
+
+    // Pass 3: paginate (offset + limit are view-only; refs already stable).
+    const total = filtered.length;
+    const offset = Math.max(0, Math.floor(opts.offset ?? 0));
+    const limit = Math.max(1, Math.floor(opts.limit ?? DEFAULT_SNAPSHOT_LIMIT));
+    const page = filtered.slice(offset, offset + limit);
+
+    if (!page.length) {
+      if (total === 0) {
+        return opts.grep ? `(no elements match grep ${JSON.stringify(opts.grep)})` : "(no actionable elements found)";
+      }
+      return `(offset ${offset} is past the ${total} matching elements)`;
+    }
+
+    const shownEnd = offset + page.length;
+    let header = "";
+    if (offset > 0 || shownEnd < total) {
+      const more = shownEnd < total ? ` - ${total - shownEnd} more, raise offset to page` : "";
+      const qual = `${opts.grep ? ` matching ${JSON.stringify(opts.grep)}` : ""}${opts.interactive ? " (interactive)" : ""}`;
+      header = `showing ${offset + 1}-${shownEnd} of ${total}${qual}${more}\n`;
+    }
+    return header + page.map((c) => c.line).join("\n");
   }
 
   private requireRef(ref: number): number {

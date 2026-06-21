@@ -53,6 +53,18 @@ async function main() {
   const doppel = new Doppel(bridge);
   const server = new McpServer({ name: "doppel", version: "0.1.0" });
 
+  // Warn if the connected extension's version drifts from this server's (the two
+  // share a wire protocol). Keep EXTENSION_VERSION in lockstep with the manifest.
+  const EXTENSION_VERSION = "0.1.0";
+  bridge.on("hello", (m: { version?: string }) => {
+    const v = typeof m.version === "string" ? m.version : "unknown";
+    console.error(
+      v === EXTENSION_VERSION
+        ? `[doppel] extension v${v} connected.`
+        : `[doppel] WARNING: extension v${v} != server v${EXTENSION_VERSION}; update both to matching versions.`
+    );
+  });
+
   const ready = () => bridge.waitForExtension(30000);
 
   server.registerTool(
@@ -107,12 +119,27 @@ async function main() {
     "doppel_snapshot",
     {
       description:
-        "Capture a structured accessibility snapshot of the current page. Returns actionable elements, each tagged with a [ref] for doppel_click/doppel_type. Fast: no screenshot.",
-      inputSchema: {},
+        "Capture a structured accessibility snapshot of the current page. Elements are tagged with a [ref] for doppel_click/doppel_type; refs stay stable across grep/offset within a snapshot. Fast: no screenshot. On dense pages (search results, shopping) use interactive:true and/or grep to cut noise, and offset to page through results.",
+      inputSchema: {
+        interactive: z
+          .boolean()
+          .optional()
+          .describe("Only actionable elements (links/buttons/inputs); skips headings/static text/lists. Best for dense pages."),
+        grep: z
+          .string()
+          .optional()
+          .describe("Keep only elements whose role/name/value matches this text or regex (case-insensitive), e.g. 'Dell' or 'button'."),
+        offset: z.number().int().optional().describe("Skip the first N matching elements (paginate a long page)."),
+        limit: z
+          .number()
+          .int()
+          .optional()
+          .describe("Max elements to return. Default 500; 300-1000 is a good range. Prefer interactive/grep over a huge limit."),
+      },
     },
-    async () => {
+    async ({ interactive, grep, offset, limit }) => {
       await ready();
-      return textResult(await doppel.snapshot());
+      return textResult(await doppel.snapshot({ interactive, grep, offset, limit }));
     }
   );
 
