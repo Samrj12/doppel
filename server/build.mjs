@@ -13,6 +13,7 @@ await build({
   format: "esm",
   target: "node18",
   packages: "external",
+  minify: true,
   banner: { js: "#!/usr/bin/env node" },
   logLevel: "info",
 });
