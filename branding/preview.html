@@ -1,0 +1,25 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><style>
+  html,body{margin:0;padding:0;font-family:Segoe UI,Arial,sans-serif;}
+  .hero{display:flex;align-items:center;justify-content:center;height:300px;background:#f3f3f3;}
+  .hero img{width:200px;height:200px;}
+  .strip{display:flex;align-items:flex-end;gap:46px;padding:34px 50px;}
+  .light{background:#ffffff;}
+  .dark{background:#1e1e1e;}
+  .cell{display:flex;flex-direction:column;align-items:center;gap:12px;}
+  .lbl{font-size:13px;color:#888;}
+  .dark .lbl{color:#aaa;}
+  img{image-rendering:auto;display:block;}
+</style></head><body>
+  <div class="hero"><img src="icon256.png"></div>
+  <div class="strip light">
+    <div class="cell"><img src="icon16.png" width="16" height="16"><div class="lbl">16px</div></div>
+    <div class="cell"><img src="icon48.png" width="48" height="48"><div class="lbl">48px</div></div>
+    <div class="cell"><img src="icon128.png" width="128" height="128"><div class="lbl">128px</div></div>
+  </div>
+  <div class="strip dark">
+    <div class="cell"><img src="icon16.png" width="16" height="16"><div class="lbl">16px</div></div>
+    <div class="cell"><img src="icon48.png" width="48" height="48"><div class="lbl">48px</div></div>
+    <div class="cell"><img src="icon128.png" width="128" height="128"><div class="lbl">128px</div></div>
+  </div>
+</body></html>

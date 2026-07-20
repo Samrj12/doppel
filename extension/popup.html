@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <style>
+      body {
+        font: 13px system-ui, sans-serif;
+        margin: 0;
+        padding: 14px 16px;
+        width: 220px;
+        color: #1a1a1a;
+      }
+      .row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-bottom: 10px;
+      }
+      .dot {
+        width: 9px;
+        height: 9px;
+        border-radius: 50%;
+        background: #9aa0a6;
+        flex: none;
+      }
+      .dot.on {
+        background: #1a8f3c;
+      }
+      .state {
+        font-weight: 600;
+      }
+      .hint {
+        color: #666;
+        font-size: 12px;
+        line-height: 1.45;
+        margin: 0 0 12px;
+      }
+      .actions {
+        display: flex;
+        gap: 8px;
+        align-items: center;
+      }
+      button {
+        font: inherit;
+        padding: 6px 12px;
+        cursor: pointer;
+        border: 1px solid #ccc;
+        border-radius: 6px;
+        background: #fafafa;
+      }
+      button:hover {
+        background: #f0f0f0;
+      }
+      a {
+        color: #555;
+        font-size: 12px;
+        text-decoration: none;
+        cursor: pointer;
+        margin-left: auto;
+      }
+      a:hover {
+        text-decoration: underline;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="row">
+      <span id="dot" class="dot"></span>
+      <span id="state" class="state">Checking…</span>
+    </div>
+    <p id="hint" class="hint"></p>
+    <div class="actions">
+      <button id="reconnect">Reconnect</button>
+      <a id="options">Options</a>
+    </div>
+    <script src="popup.js"></script>
+  </body>
+</html>

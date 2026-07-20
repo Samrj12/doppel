@@ -1,15 +1,24 @@
 {
   "manifest_version": 3,
-  "name": "Doppel Bridge",
-  "version": "0.2.0",
-  "description": "A CDP bridge into your real Chrome/Edge profile for fast, stealthy browser automation.",
+  "name": "Doppel",
+  "version": "0.6.1",
+  "description": "Agentic browsing in your own browser: let your AI agent drive your real Chrome profile, locally and securely.",
   "icons": {
     "16": "icon16.png",
     "48": "icon48.png",
     "128": "icon128.png"
   },
-  "permissions": ["debugger", "tabs", "tabGroups", "alarms", "storage"],
+  "permissions": ["debugger", "tabs", "tabGroups", "alarms", "storage", "offscreen"],
   "host_permissions": ["<all_urls>"],
+  "action": {
+    "default_title": "Doppel",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "glyph-gray16.png",
+      "48": "glyph-gray48.png",
+      "128": "glyph-gray128.png"
+    }
+  },
   "background": {
     "service_worker": "background.js"
   },

@@ -5,6 +5,7 @@
 
 import { Bridge } from "./bridge";
 import { TabSession } from "./session";
+import { NetFilter, ConsoleFilter } from "./capture";
 
 export interface BatchOp {
   action: "click" | "type" | "press_key" | "hover";
@@ -101,11 +102,22 @@ export class Doppel {
     this.activeTabId = tabId;
   }
 
-  /** Close a tab Doppel controls and drop its session. */
+  /** Close a tab Doppel controls (actually removes it) and drop its session. */
   async closeTab(tabId: number): Promise<void> {
-    await this.bridge.detach(tabId).catch(() => undefined);
+    // Prefer a real close; fall back to detach on older extensions that lack the op.
+    await this.bridge.closeTab(tabId).catch(() => this.bridge.detach(tabId).catch(() => undefined));
     this.sessions.delete(tabId);
     if (this.activeTabId === tabId) this.activeTabId = null;
+  }
+
+  /**
+   * Bulk-close orphaned Doppel debris tabs. Default: only the generic
+   * "Doppel"/"Doppel Test" groups. `all:true` also closes purpose-named Doppel
+   * task groups. Non-Doppel groups are never touched.
+   */
+  async cleanupTabs(opts: { all?: boolean } = {}): Promise<{ closed: number }> {
+    const r = await this.bridge.closeDoppelTabs(opts).catch(() => ({ closed: 0 }));
+    return r as { closed: number };
   }
 
   // --- Delegations to the active tab ----------------------------------------
@@ -137,6 +149,21 @@ export class Doppel {
   async hover(ref: number): Promise<{ hovered: number; x: number; y: number }> {
     return (await this.active()).hover(ref);
   }
+  async upload(ref: number, paths: string[]): Promise<{ files: string[] }> {
+    return (await this.active()).uploadFiles(ref, paths);
+  }
+  async networkList(f: NetFilter): Promise<string> {
+    return (await this.active()).networkList(f);
+  }
+  async networkDetail(reqid: number, opts: { body?: "none" | "response" | "request" | "both"; maxBytes?: number }): Promise<string> {
+    return (await this.active()).networkDetail(reqid, opts);
+  }
+  async networkBody(reqid: number): Promise<{ text: string; base64: boolean } | undefined> {
+    return (await this.active()).bodyOf(reqid);
+  }
+  async consoleList(f: ConsoleFilter & { pageConsole?: boolean }): Promise<string> {
+    return (await this.active()).consoleList(f);
+  }
   async waitForText(text: string, timeoutMs?: number): Promise<boolean> {
     return (await this.active()).waitForText(text, timeoutMs);
   }
@@ -156,11 +183,23 @@ export class Doppel {
     const log: string[] = [];
     for (let i = 0; i < ops.length; i++) {
       const op = ops[i];
+      // A CLICK that's part of a same-target run (the prev or next op clicks the same ref,
+      // e.g. 10x "+") is CONFIRMED: some controls silently debounce a too-fast repeat, so
+      // we verify each click registered and re-click if it was swallowed. Standalone clicks
+      // and other actions take the plain path with no added cost.
+      const prev = ops[i - 1];
+      const next = ops[i + 1];
+      const confirmClick =
+        op.action === "click" && op.ref != null &&
+        ((next?.action === "click" && next.ref === op.ref) ||
+          (prev?.action === "click" && prev.ref === op.ref));
+      const before = confirmClick ? await session.signatureOf(op.ref!) : "";
       try {
         switch (op.action) {
           case "click":
             if (op.ref == null) throw new Error("click requires 'ref'");
-            await session.click(op.ref);
+            if (confirmClick) await session.clickConfirmed(op.ref, before);
+            else await session.click(op.ref);
             log.push(`click [${op.ref}]`);
             break;
           case "hover":

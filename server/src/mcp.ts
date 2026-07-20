@@ -8,6 +8,8 @@ import { z } from "zod";
 import { Bridge } from "./bridge";
 import { Doppel } from "./tools";
 import { getToken, tokenPath } from "./auth";
+import { existsSync, statSync, writeFileSync } from "node:fs";
+import { resolve as resolvePath } from "node:path";
 
 const PORT = Number(process.env.DOPPEL_PORT ?? 9333);
 
@@ -51,11 +53,11 @@ async function main() {
   const token = getToken();
   const bridge = new Bridge(PORT, token);
   const doppel = new Doppel(bridge);
-  const server = new McpServer({ name: "doppel", version: "0.2.0" });
+  const server = new McpServer({ name: "doppel", version: "0.6.1" });
 
   // Warn if the connected extension's version drifts from this server's (the two
   // share a wire protocol). Keep EXTENSION_VERSION in lockstep with the manifest.
-  const EXTENSION_VERSION = "0.2.0";
+  const EXTENSION_VERSION = "0.6.1";
   bridge.on("hello", (m: { version?: string }) => {
     const v = typeof m.version === "string" ? m.version : "unknown";
     console.error(
@@ -148,7 +150,8 @@ async function main() {
   server.registerTool(
     "doppel_click",
     {
-      description: "Click an element by its [ref] from the latest snapshot. Waits until it's actionable, then uses trusted native input.",
+      description:
+        "Click an element by its [ref] from the latest snapshot. Waits until it's actionable, then uses trusted native input. If you already know several actions from this snapshot, prefer doppel_batch to run them in one call.",
       inputSchema: {
         ref: z.number().int().describe("The [ref] number from a snapshot"),
         includeSnapshot: z.boolean().optional().describe("Return a fresh snapshot after clicking. Default true."),
@@ -176,6 +179,32 @@ async function main() {
       await ready();
       const r = await doppel.type(ref, text);
       return withSnapshot(doppel, `Typed ${r.typed} chars into [${ref}]`, includeSnapshot ?? true);
+    }
+  );
+
+  server.registerTool(
+    "doppel_upload",
+    {
+      description:
+        "Upload local file(s) to a file input WITHOUT opening the native OS file dialog. Point `ref` at the upload control from a snapshot - the file input itself, or the button/label that opens it (Doppel finds the underlying <input type=file>). `path` is an absolute path on this machine; pass an array for a multi-file input. Fires the real change event, so the page reacts exactly as if a human picked the file.",
+      inputSchema: {
+        ref: z.number().int().describe("The [ref] of the upload control (the file input, or the button/label that opens it)."),
+        path: z
+          .union([z.string(), z.array(z.string()).min(1)])
+          .describe("Absolute path to a local file, or an array of paths for a multi-file input."),
+        includeSnapshot: z.boolean().optional().describe("Return a fresh snapshot after uploading. Default true."),
+      },
+    },
+    async ({ ref, path, includeSnapshot }) => {
+      await ready();
+      const paths = (Array.isArray(path) ? path : [path]).map((p) => resolvePath(p));
+      for (const p of paths) {
+        if (!existsSync(p)) throw new Error(`no such file: ${p}`);
+        if (!statSync(p).isFile()) throw new Error(`not a file: ${p}`);
+      }
+      const r = await doppel.upload(ref, paths);
+      const names = r.files.map((p) => p.split(/[\\/]/).pop()).join(", ");
+      return withSnapshot(doppel, `Uploaded ${r.files.length} file(s) to [${ref}]: ${names}`, includeSnapshot ?? true);
     }
   );
 
@@ -285,6 +314,25 @@ async function main() {
     }
   );
 
+  server.registerTool(
+    "doppel_cleanup_tabs",
+    {
+      description:
+        "Close leftover Doppel automation tabs. By default only the generic 'Doppel' / 'Doppel Test' groups (debris from past sessions), leaving purpose-named task groups alone. Pass all:true to also close every purpose-named Doppel task group. Non-Doppel tabs and groups are never touched.",
+      inputSchema: {
+        all: z
+          .boolean()
+          .optional()
+          .describe("Also close purpose-named Doppel task groups, not just the generic ones."),
+      },
+    },
+    async ({ all }) => {
+      await ready();
+      const r = await doppel.cleanupTabs({ all: !!all });
+      return textResult(`Closed ${r.closed} Doppel tab(s) (${all ? "all groups" : "generic groups"}).`);
+    }
+  );
+
   // --- More actuation + perception ------------------------------------------
 
   server.registerTool(
@@ -355,7 +403,7 @@ async function main() {
     "doppel_batch",
     {
       description:
-        "Apply a SEQUENCE of actions (click/type/press_key/hover) in ONE call, in order - much faster than separate calls. Refs come from the latest snapshot. Stops at the first failed op. Returns one snapshot at the end.",
+        "Apply a SEQUENCE of actions (click/type/press_key/hover) in ONE call, in order. PREFER THIS over separate click/type calls whenever you can already see the targets in the current snapshot - e.g. filling a form, ticking several checkboxes, or 'pick an option then click Continue'. Each separate tool call costs a full model round-trip; a batch is one. Refs come from the latest snapshot, so all targets must exist on the SAME page (a batch can't span a navigation). Stops at the first failed op and reports which one. Returns one snapshot at the end.",
       inputSchema: {
         ops: z
           .array(
@@ -376,6 +424,70 @@ async function main() {
       await ready();
       const r = await doppel.batch(ops);
       return withSnapshot(doppel, `Batch done (${r.done} ops): ${r.log.join(", ")}`, includeSnapshot ?? true);
+    }
+  );
+
+  // --- Debugging: network + console (read-only capture) ---------------------
+
+  server.registerTool(
+    "doppel_network",
+    {
+      description:
+        "See the page's network activity, captured read-only from the moment the tab attaches. Without `reqid`, returns a compact one-line-per-request list; pass `reqid` for full detail plus the response body. Successful static assets (images/fonts/scripts/css) are hidden unless `includeStatic`. Filter with `grep` (URL), `status`, `method`, `resourceType`, `failedOnly`, `xhrOnly` (just API calls), or `sinceLastAction` (only what the last click/type/navigate triggered).",
+      inputSchema: {
+        reqid: z.number().int().optional().describe("Drill into one request by its [id] from the list (full detail + body)."),
+        grep: z.string().optional().describe("Keep requests whose URL matches this substring or regex (case-insensitive)."),
+        status: z.string().optional().describe('Status filter: "404", "5xx", ">=400".'),
+        method: z.string().optional().describe("HTTP method, e.g. GET, POST."),
+        resourceType: z.string().optional().describe("doc | css | img | script | font | xhr | fetch | ws | media | other."),
+        failedOnly: z.boolean().optional().describe("Only failed requests (transport error or status >= 400)."),
+        xhrOnly: z.boolean().optional().describe("Only XHR/fetch requests (the API-call case)."),
+        includeStatic: z.boolean().optional().describe("Include successful images/fonts/scripts/css (hidden by default)."),
+        sinceLastAction: z.boolean().optional().describe("Only requests triggered since the last click/type/navigate."),
+        body: z.enum(["none", "response", "request", "both"]).optional().describe("With reqid: which body to include. Default 'response'."),
+        maxBytes: z.number().int().optional().describe("With reqid: truncate inlined bodies to N bytes (default 10000)."),
+        saveToFile: z.string().optional().describe("With reqid: write the FULL response body to this absolute path instead of inlining it."),
+        limit: z.number().int().optional().describe("Max requests in the list. Default 50."),
+        offset: z.number().int().optional().describe("Skip the first N matching requests (paginate)."),
+      },
+    },
+    async ({ reqid, grep, status, method, resourceType, failedOnly, xhrOnly, includeStatic, sinceLastAction, body, maxBytes, saveToFile, limit, offset }) => {
+      await ready();
+      if (reqid != null) {
+        const text = await doppel.networkDetail(reqid, { body, maxBytes });
+        if (saveToFile) {
+          const full = await doppel.networkBody(reqid);
+          if (!full) return textResult(`${text}\n(no response body available to save)`);
+          const p = resolvePath(saveToFile);
+          const buf = full.base64 ? Buffer.from(full.text, "base64") : Buffer.from(full.text, "utf8");
+          writeFileSync(p, buf);
+          return textResult(`${text}\n(full response body written to ${p}, ${buf.length} bytes)`);
+        }
+        return textResult(text);
+      }
+      return textResult(
+        await doppel.networkList({ grep, status, method, resourceType, failedOnly, xhrOnly, includeStatic, sinceLastAction, limit, offset })
+      );
+    }
+  );
+
+  server.registerTool(
+    "doppel_console",
+    {
+      description:
+        "See the page's console output + JS errors, captured read-only. By default shows browser-level problems (errors, warnings, failed network/CSP/deprecation), which is fully stealthy. Page console.log/info is NOT captured unless you set `pageConsole:true`, which enables the CDP Runtime domain (detectable by a hostile page while on, so off by default; captures from that point forward). Uncaught JS exceptions are merged in as errors; consecutive duplicates collapse with [xN].",
+      inputSchema: {
+        level: z.enum(["error", "warn", "info", "log", "debug"]).optional().describe("Minimum severity to show. Default 'warn' (warnings + errors + failures)."),
+        grep: z.string().optional().describe("Keep messages whose text matches this substring or regex."),
+        pageConsole: z.boolean().optional().describe("Capture page console.log/info too (enables Runtime; detectable while on). Set false to turn it back off."),
+        includeStack: z.boolean().optional().describe("Include stack traces (capped ~50 frames)."),
+        limit: z.number().int().optional().describe("Max messages. Default 50."),
+        offset: z.number().int().optional().describe("Skip the first N matching messages (paginate)."),
+      },
+    },
+    async ({ level, grep, pageConsole, includeStack, limit, offset }) => {
+      await ready();
+      return textResult(await doppel.consoleList({ level, grep, pageConsole, includeStack, limit, offset }));
     }
   );
 

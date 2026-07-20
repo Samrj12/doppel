@@ -18,8 +18,10 @@ const TODO = "buy milk via Doppel";
 
 function findRef(snapshot: string, roleRe: RegExp): number | null {
   for (const line of snapshot.split("\n")) {
-    const m = line.match(/^\[(\d+)\]\s+(\S+)/);
-    if (m && roleRe.test(m[2])) return Number(m[1]);
+    // New tree format: "<indent>role \"name\" [ref] ...". Role is the first
+    // token; the ref is the bracketed number.
+    const m = line.match(/^\s*(\S+).*?\[(\d+)\]/);
+    if (m && roleRe.test(m[1])) return Number(m[2]);
   }
   return null;
 }
@@ -35,34 +37,40 @@ async function main() {
   console.log("[doppel] extension connected\n");
 
   const d = new Doppel(bridge);
-  await d.openTab("about:blank");
-  await d.navigate(TARGET);
+  const tabId = await d.openTab("about:blank");
+  let passed = false;
+  try {
+    await d.navigate(TARGET);
 
-  const snap1 = await d.snapshot();
-  const inputRef = findRef(snap1, /^(textbox|searchbox)$/);
-  if (inputRef == null) {
-    console.error("FAIL: could not find the todo textbox in the snapshot. First lines:");
-    console.error(snap1.split("\n").slice(0, 20).join("\n"));
-    process.exit(1);
-  }
-  console.log(`  found todo input at [${inputRef}]`);
+    const snap1 = await d.snapshot();
+    const inputRef = findRef(snap1, /^(textbox|searchbox)$/);
+    if (inputRef == null) {
+      console.error("FAIL: could not find the todo textbox in the snapshot. First lines:");
+      console.error(snap1.split("\n").slice(0, 20).join("\n"));
+    } else {
+      console.log(`  found todo input at [${inputRef}]`);
 
-  // Use a batch (type + Enter) in one call - also tests batch on a React app.
-  const t0 = performance.now();
-  await d.batch([
-    { action: "type", ref: inputRef, text: TODO },
-    { action: "press_key", key: "Enter" },
-  ]);
-  console.log(`  batch(type + Enter) in ${(performance.now() - t0).toFixed(0)}ms`);
+      // Use a batch (type + Enter) in one call - also tests batch on a React app.
+      const t0 = performance.now();
+      await d.batch([
+        { action: "type", ref: inputRef, text: TODO },
+        { action: "press_key", key: "Enter" },
+      ]);
+      console.log(`  batch(type + Enter) in ${(performance.now() - t0).toFixed(0)}ms`);
 
-  await new Promise((r) => setTimeout(r, 500));
-  const snap2 = await d.snapshot();
-  const passed = snap2.includes(TODO);
+      await new Promise((r) => setTimeout(r, 500));
+      const snap2 = await d.snapshot();
+      passed = snap2.includes(TODO);
 
-  console.log(`\n  framework onChange/onKeyDown propagation: ${passed ? "PASS" : "FAIL"}`);
-  if (!passed) {
-    console.log("  (typed todo did not render; first lines of post-type snapshot:)");
-    console.log(snap2.split("\n").slice(0, 20).map((l) => "  " + l).join("\n"));
+      console.log(`\n  framework onChange/onKeyDown propagation: ${passed ? "PASS" : "FAIL"}`);
+      if (!passed) {
+        console.log("  (typed todo did not render; first lines of post-type snapshot:)");
+        console.log(snap2.split("\n").slice(0, 20).map((l) => "  " + l).join("\n"));
+      }
+    }
+  } finally {
+    // Don't leak the harness tab - close it so verify runs don't pile up debris.
+    await d.closeTab(tabId).catch(() => {});
   }
   console.log("\n[doppel] done.\n");
   process.exit(passed ? 0 : 1);

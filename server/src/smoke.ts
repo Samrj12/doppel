@@ -61,7 +61,7 @@ async function main() {
   assert(shot.data.length > 100, `screenshot returned image data (${shot.data.length} base64 chars)`);
 
   const snap = await d.snapshot();
-  const linkMatch = snap.match(/^\[(\d+)\] link/m);
+  const linkMatch = snap.match(/^\s*link\b.*?\[(\d+)\]/m);
   if (linkMatch) {
     await d.hover(Number(linkMatch[1]));
     assert(true, `hover [${linkMatch[1]}] did not throw`);

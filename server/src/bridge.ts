@@ -1,14 +1,19 @@
-// The bridge: a localhost WebSocket server that the Doppel extension connects to.
-// It exposes a CDP-over-extension session to the rest of the server, with
-// request/response correlation, per-call timeouts, and event fan-out.
+// The bridge: the MCP server's CLIENT connection to the long-lived Doppel daemon
+// (see daemon.ts). Historically this class WAS the WebSocket server the
+// extension dialed into; now the daemon owns that socket and multiplexes it, so
+// multiple MCP servers (i.e. multiple Claude Code instances) can share one
+// browser. Only the transport changed: this keeps the exact public API the rest
+// of the server depends on, and it spawns the daemon on demand if none is up.
 //
-// This is the reliability layer. Every request has a timeout that *rejects*
+// This is still the reliability layer. Every request has a timeout that *rejects*
 // instead of hanging the agent, which is the single biggest thing Browser MCP
 // gets wrong.
 
-import { WebSocketServer, WebSocket } from "ws";
+import { WebSocket } from "ws";
 import { EventEmitter } from "node:events";
-import { safeEqual } from "./auth";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
 
 export interface TabInfo {
   id: number;
@@ -33,154 +38,119 @@ interface Pending {
 
 export class Bridge extends EventEmitter {
   readonly port: number;
-  private wss: WebSocketServer;
+  private token: string;
   private sock: WebSocket | null = null;
   private nextId = 1;
   private pending = new Map<number, Pending>();
-  private pingTimer: NodeJS.Timeout | null = null;
-  private token: string;
-  private readonly authTimeoutMs = 3000;
+  private authed = false; // authenticated to the daemon
+  private extConnected = false; // the daemon reports the extension is live
+  private extVersion: string | null = null;
+  private closed = false;
+  private reconnectDelay = 250;
+  private lastSpawn = 0;
   private readonly startedAt = performance.now();
   private readonly debug = !!process.env.DOPPEL_DEBUG;
 
-  // Timestamped diagnostic log to stderr (gated on DOPPEL_DEBUG). The relative
-  // timestamp lets us correlate socket lifecycle events with CDP-call timings
-  // even if stdout/stderr interleave.
+  constructor(port = 9333, token = "") {
+    super();
+    // Each TabSession adds a persistent cdpEvent listener for its network/console
+    // capture; with several tabs that exceeds the default 10-listener warning cap.
+    this.setMaxListeners(0);
+    this.port = port;
+    this.token = token;
+    this.connect();
+  }
+
   private dlog(msg: string): void {
     if (this.debug) console.error(`[doppel +${(performance.now() - this.startedAt).toFixed(0)}ms] ${msg}`);
   }
 
-  constructor(port = 9333, token = "") {
-    super();
-    this.port = port;
-    this.token = token;
-    this.wss = new WebSocketServer({
-      host: "127.0.0.1",
-      port,
-      // Reject web-page origins at the handshake. Browser pages always send an
-      // http(s) Origin; our extension sends a chrome-extension:// origin. This
-      // defeats malicious sites and DNS-rebinding before a socket even opens.
-      verifyClient: (info, cb) => {
-        const origin = (info.origin || "").toLowerCase();
-        if (origin.startsWith("http://") || origin.startsWith("https://")) {
-          cb(false, 403, "forbidden origin");
-          return;
-        }
-        cb(true);
-      },
-    });
-    this.wss.on("connection", (ws) => this.onConnection(ws));
-  }
-
+  // "connected" means the extension is reachable THROUGH the daemon, which is
+  // what the rest of the server cares about (same semantics as before).
   get connected(): boolean {
-    return !!this.sock && this.sock.readyState === WebSocket.OPEN;
+    return !!this.sock && this.sock.readyState === WebSocket.OPEN && this.authed && this.extConnected;
   }
 
-  private onConnection(ws: WebSocket) {
-    // A fresh socket is untrusted until it proves the token. We do NOT touch the
-    // currently-adopted socket until this one authenticates, so an unauthenticated
-    // connection can't knock the real extension offline.
-    this.dlog("ws: socket opened (pre-auth)");
-    let authed = false;
-    const authTimer = setTimeout(() => {
-      if (!authed) {
-        try {
-          ws.close(1008, "auth timeout");
-        } catch {
-          /* ignore */
-        }
-      }
-    }, this.authTimeoutMs);
+  // --- Connection lifecycle --------------------------------------------------
 
-    ws.on("message", (data) => {
-      if (!authed) {
-        let m: Record<string, unknown> | null = null;
-        try {
-          m = JSON.parse(data.toString());
-        } catch {
-          /* invalid -> reject below */
-        }
-        if (m && m.type === "auth" && typeof m.token === "string" && this.token && safeEqual(m.token, this.token)) {
-          authed = true;
-          clearTimeout(authTimer);
-          this.dlog("ws: authenticated");
-          try {
-            ws.send(JSON.stringify({ type: "auth_ok" }));
-          } catch {
-            /* ignore */
-          }
-          this.adoptSocket(ws);
-        } else {
-          try {
-            ws.send(JSON.stringify({ type: "auth_err", error: "invalid token" }));
-          } catch {
-            /* ignore */
-          }
-          try {
-            ws.close(1008, "auth failed");
-          } catch {
-            /* ignore */
-          }
-        }
-        return;
-      }
-      this.onMessage(data.toString());
-    });
-    ws.on("error", () => {
-      /* close handler will fire once adopted */
-    });
-  }
+  private connect(): void {
+    if (this.closed) return;
+    if (this.sock && (this.sock.readyState === WebSocket.CONNECTING || this.sock.readyState === WebSocket.OPEN)) return;
 
-  // Promote an authenticated socket to the live bridge connection.
-  private adoptSocket(ws: WebSocket) {
-    // Latest authenticated connection wins (handles extension reloads cleanly).
-    if (this.sock && this.sock !== ws) {
+    let sock: WebSocket;
+    try {
+      sock = new WebSocket(`ws://127.0.0.1:${this.port}`);
+    } catch {
+      this.scheduleReconnect();
+      return;
+    }
+    this.sock = sock;
+    this.authed = false;
+
+    sock.on("open", () => {
+      if (this.sock !== sock) return;
+      this.dlog("daemon socket open; authenticating as client");
       try {
-        this.sock.close();
+        sock.send(JSON.stringify({ type: "client-auth", token: this.token }));
       } catch {
         /* ignore */
       }
-    }
-    this.sock = ws;
-    this.dlog("ws: socket adopted (live)");
-    ws.on("close", () => {
-      this.dlog("ws: socket CLOSED");
-      if (this.sock === ws) {
-        this.sock = null;
-        // Anything in flight on this socket can never be answered now; fail it
-        // fast instead of letting each call hang to its timeout.
-        this.failAllPending("bridge socket disconnected mid-request");
-        this.emit("disconnected");
-      }
     });
-    this.startPing();
-    this.emit("connected");
+    sock.on("message", (data) => {
+      if (this.sock !== sock) return;
+      this.handleMessage(data.toString());
+    });
+    sock.on("close", () => {
+      if (this.sock !== sock) return;
+      this.dlog("daemon socket closed");
+      this.sock = null;
+      const wasConnected = this.connected;
+      this.authed = false;
+      const wasExt = this.extConnected;
+      this.extConnected = false;
+      this.failAllPending("daemon connection lost");
+      if (wasConnected || wasExt) this.emit("disconnected");
+      this.scheduleReconnect();
+    });
+    sock.on("error", () => {
+      /* a 'close' will follow and handle reconnect/spawn */
+    });
   }
 
-  // Outbound ping every 20s. The incoming message on the extension side resets
-  // its MV3 idle timer, keeping the service worker alive during a session.
-  private startPing() {
-    if (this.pingTimer) clearInterval(this.pingTimer);
-    this.pingTimer = setInterval(() => {
-      if (this.connected) {
-        try {
-          this.sock!.send(JSON.stringify({ id: this.nextId++, op: "ping" }));
-        } catch {
-          /* ignore */
-        }
-      }
-    }, 20000);
+  // No daemon is listening yet (or it died): make sure one is coming up, then
+  // retry. Spawning is idempotent - a loser of the bind race exits cleanly.
+  private scheduleReconnect(): void {
+    if (this.closed) return;
+    this.maybeSpawnDaemon();
+    setTimeout(() => this.connect(), this.reconnectDelay);
+    this.reconnectDelay = Math.min(this.reconnectDelay * 2, 2000);
   }
 
-  private failAllPending(reason: string): void {
-    for (const [, p] of this.pending) {
-      clearTimeout(p.timer);
-      p.reject(new Error(reason));
+  // Spawn the daemon detached so it OUTLIVES this MCP server and keeps serving
+  // other instances. Works both bundled (node dist/daemon.js) and in dev
+  // (tsx src/daemon.ts) by reusing this process's own runtime + loader flags.
+  private maybeSpawnDaemon(): void {
+    const now = Date.now();
+    if (now - this.lastSpawn < 1500) return; // throttle so reconnect storms don't spawn-spam
+    this.lastSpawn = now;
+    try {
+      const here = fileURLToPath(import.meta.url);
+      const isTs = here.endsWith(".ts");
+      const daemonScript = join(dirname(here), isTs ? "daemon.ts" : "daemon.js");
+      const child = spawn(process.execPath, [...process.execArgv, daemonScript], {
+        detached: true,
+        stdio: "ignore",
+        windowsHide: true,
+        env: process.env,
+      });
+      child.unref();
+      this.dlog("spawned daemon: " + daemonScript);
+    } catch (e) {
+      this.dlog("daemon spawn failed: " + (e as Error).message);
     }
-    this.pending.clear();
   }
 
-  private onMessage(raw: string) {
+  private handleMessage(raw: string): void {
     let msg: Record<string, unknown>;
     try {
       msg = JSON.parse(raw);
@@ -188,12 +158,28 @@ export class Bridge extends EventEmitter {
       return;
     }
 
-    if (msg.type === "event") {
-      this.emit("cdpEvent", msg as unknown as CdpEvent);
+    if (!this.authed) {
+      if (msg.type === "auth_ok") {
+        this.authed = true;
+        this.reconnectDelay = 250;
+        this.dlog("authenticated to daemon");
+      } else if (msg.type === "auth_err") {
+        this.dlog("daemon auth failed: " + (msg.error || "invalid token"));
+        try {
+          this.sock?.close();
+        } catch {
+          /* ignore */
+        }
+      }
       return;
     }
-    if (msg.type === "hello") {
-      this.emit("hello", msg);
+
+    if (msg.type === "ext-state") {
+      this.setExtState(!!msg.connected, (msg.version as string | null) ?? null);
+      return;
+    }
+    if (msg.type === "event") {
+      this.emit("cdpEvent", msg as unknown as CdpEvent);
       return;
     }
     if (msg.type === "detached") {
@@ -211,29 +197,62 @@ export class Bridge extends EventEmitter {
     }
   }
 
+  private setExtState(connected: boolean, version: string | null): void {
+    const wasConn = this.extConnected;
+    this.extConnected = connected;
+    // Surface a version handshake whenever the daemon first learns it (the old
+    // bridge emitted "hello" off the extension's hello frame).
+    if (version && version !== this.extVersion) {
+      this.extVersion = version;
+      this.emit("hello", { version });
+    }
+    if (connected && !wasConn) this.emit("connected");
+    if (!connected && wasConn) {
+      this.extVersion = null;
+      this.emit("disconnected");
+    }
+  }
+
+  private failAllPending(reason: string): void {
+    for (const [, p] of this.pending) {
+      clearTimeout(p.timer);
+      p.reject(new Error(reason));
+    }
+    this.pending.clear();
+  }
+
   waitForExtension(timeoutMs = 60000): Promise<void> {
     if (this.connected) return Promise.resolve();
     return new Promise((resolve, reject) => {
       const onConnected = () => {
         clearTimeout(timer);
+        this.off("connected", onConnected);
         resolve();
       };
       const timer = setTimeout(() => {
         this.off("connected", onConnected);
         reject(new Error(`extension did not connect within ${timeoutMs}ms`));
       }, timeoutMs);
-      this.once("connected", onConnected);
+      this.on("connected", onConnected);
     });
   }
 
+  // --- Requests (forwarded to the extension via the daemon) ------------------
+
   private request<T = unknown>(op: string, fields: Record<string, unknown> = {}, timeoutMs = 15000, label = op): Promise<T> {
-    if (!this.connected) return Promise.reject(new Error("extension not connected"));
+    if (!this.sock || this.sock.readyState !== WebSocket.OPEN || !this.authed) {
+      return Promise.reject(new Error("not connected to the Doppel daemon"));
+    }
     const id = this.nextId++;
     const payload = JSON.stringify({ id, op, ...fields });
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
-        reject(new Error(`bridge request '${label}' timed out after ${timeoutMs}ms (socket ${this.connected ? "STILL connected" : "DISCONNECTED"})`));
+        reject(
+          new Error(
+            `bridge request '${label}' timed out after ${timeoutMs}ms (daemon ${this.connected ? "connected" : "DISCONNECTED"})`
+          )
+        );
       }, timeoutMs);
       this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject, timer });
       try {
@@ -261,6 +280,12 @@ export class Bridge extends EventEmitter {
   detach(tabId: number): Promise<{ tabId: number }> {
     return this.request("detach", { tabId });
   }
+  closeTab(tabId: number): Promise<{ tabId: number; closed?: boolean }> {
+    return this.request("closeTab", { tabId });
+  }
+  closeDoppelTabs(opts: { all?: boolean; skipActive?: boolean } = {}): Promise<{ closed: number }> {
+    return this.request("closeDoppelTabs", opts);
+  }
   cdp<T = unknown>(method: string, params: Record<string, unknown> = {}, tabId?: number, timeoutMs = 15000): Promise<T> {
     const t0 = performance.now();
     this.dlog(`cdp -> ${method}${tabId != null ? ` (tab ${tabId})` : ""}`);
@@ -276,8 +301,15 @@ export class Bridge extends EventEmitter {
     );
   }
 
+  // Closing the bridge drops only THIS client. The daemon keeps running for
+  // other instances and idle-exits on its own when none remain.
   close() {
-    if (this.pingTimer) clearInterval(this.pingTimer);
-    this.wss.close();
+    this.closed = true;
+    try {
+      this.sock?.close();
+    } catch {
+      /* ignore */
+    }
+    this.failAllPending("bridge closed");
   }
 }

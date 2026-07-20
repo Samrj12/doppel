@@ -8,6 +8,29 @@ already use: real cookies and logins, `navigator.webdriver = false`, and full CD
 depth (accessibility snapshots, trusted native input, multi-tab). Everything runs
 locally, nothing leaves your machine.
 
+## What's new
+
+**0.6.1** - Better tab-group cleanup. The name-to-group map is now persisted so a task
+keeps rejoining its one tab group instead of spawning a fresh group each time the
+extension's background worker restarts. `doppel_cleanup_tabs` gains `all:true` to close every
+Doppel tab group on demand (not just the generic ones), and the automatic idle sweep now
+clears named task groups too, sparing any tab you've brought to the foreground.
+
+**0.6.0** - Read-only network + console visibility, so an agent can actually debug a page.
+`doppel_network` lists requests as a compact, token-cheap feed (static assets hidden, URLs
+shortened, filters for status / method / resource type / failed / XHR), with on-demand detail
+including headers and response bodies, and a `sinceLastAction` flag that shows only the traffic
+your last click or type fired. `doppel_console` surfaces browser errors and warnings by default
+via the stealth-safe `Log` domain, with an opt-in `pageConsole:true` Tier-2 mode for full
+page-level `console.*` (enables `Runtime`, which is detectable, and toggles back off). Both are
+passive: no `Fetch` interception, nothing paused, no speed cost.
+
+**0.5.0** - New `doppel_upload` tool: upload local file(s) to a page's file input WITHOUT
+the native OS file dialog (point it at any upload control and Doppel finds the real
+`<input type=file>`). Plus the 0.4.x reliability fixes: clicks land on icon-font /
+`::before` pseudo-element buttons, and rapid repeated clicks via `doppel_batch` (e.g. a
+quantity stepper) are verified and retried so bursts don't drop.
+
 ## Install
 
 **1. Add the MCP server** (Claude Code shown; works in any MCP client):
@@ -28,16 +51,18 @@ and Save. It connects automatically.
 
 `doppel_navigate` (url/back/forward/reload), `doppel_snapshot` (queryable:
 `interactive` / `grep` / `offset` / `limit`), `doppel_click`, `doppel_type`,
-`doppel_press_key`, `doppel_hover`, `doppel_wait_for`, `doppel_screenshot`,
-`doppel_batch` (array of actions in one call), and multi-tab
+`doppel_upload`, `doppel_press_key`, `doppel_hover`, `doppel_wait_for`, `doppel_screenshot`,
+`doppel_batch` (array of actions in one call), `doppel_network` (request feed + detail +
+`sinceLastAction`), `doppel_console` (errors/warnings, opt-in page console), and multi-tab
 (`doppel_list_tabs` / `new_tab` / `select_tab` / `close_tab`). Actions return a
 fresh snapshot by default.
 
 ## Security
 
-The extension enforces a CDP method allowlist (only the methods the tools need),
-and the localhost bridge is token + origin authenticated. `Runtime.evaluate` is
-off by default. See `docs/SECURITY.md` in the repo.
+The extension enforces a CDP method allowlist (only the methods the tools need,
+all read-only or trusted-input; no `Fetch` interception), and the localhost bridge
+is token + origin authenticated. Network/console capture is passive monitoring only.
+`Runtime.evaluate` is off by default. See `docs/SECURITY.md` in the repo.
 
 ## Config
 
