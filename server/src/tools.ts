@@ -81,11 +81,6 @@ export class Doppel {
 
   // --- Multi-tab management (plumbing; MCP tools wired in the next chunk) -----
 
-  /** tabIds of all sessions Doppel currently controls. */
-  listSessions(): number[] {
-    return [...this.sessions.keys()];
-  }
-
   /** Rich list of the tabs Doppel controls (url/title/active), for the agent. */
   async listTabs(): Promise<Array<{ tabId: number; url?: string; title?: string; active: boolean }>> {
     const all = await this.bridge.listTabs();
@@ -117,7 +112,7 @@ export class Doppel {
    */
   async cleanupTabs(opts: { all?: boolean } = {}): Promise<{ closed: number }> {
     const r = await this.bridge.closeDoppelTabs(opts).catch(() => ({ closed: 0 }));
-    return r as { closed: number };
+    return r;
   }
 
   // --- Delegations to the active tab ----------------------------------------

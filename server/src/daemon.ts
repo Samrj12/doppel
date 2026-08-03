@@ -160,11 +160,12 @@ function handleExtMessage(raw: string): void {
   }
 
   if (msg.type === "event") {
-    routeToOwner(msg.tabId as number, msg);
+    routeToOwner(msg.tabId, msg);
     return;
   }
   if (msg.type === "detached") {
-    const tabId = msg.tabId as number;
+    const tabId = msg.tabId;
+    if (typeof tabId !== "number") return;
     routeToOwner(tabId, msg);
     const owner = tabOwner.get(tabId);
     if (owner != null) {
@@ -198,7 +199,7 @@ function handleExtMessage(raw: string): void {
   }
 }
 
-function routeToOwner(tabId: number, msg: unknown): void {
+function routeToOwner(tabId: unknown, msg: unknown): void {
   if (typeof tabId !== "number") return;
   const owner = tabOwner.get(tabId);
   if (owner == null) return; // event for a tab no client owns (e.g. the user's own) - drop
@@ -302,7 +303,7 @@ wss.on("error", (e: NodeJS.ErrnoException) => {
     dlog("another daemon already owns the port; exiting");
     process.exit(0);
   }
-  dlog("fatal wss error: " + (e && e.message));
+  dlog("fatal wss error: " + e.message);
   process.exit(1);
 });
 

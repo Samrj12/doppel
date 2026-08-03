@@ -225,8 +225,8 @@ function renderArg(ro: RemoteObject): string {
   if (ro.value !== undefined) return typeof ro.value === "string" ? ro.value : JSON.stringify(ro.value);
   return ro.description ?? ro.preview?.description ?? ro.type;
 }
-function framesOf(st: StackTrace | undefined): string[] | undefined {
-  if (!st?.callFrames) return undefined;
+function framesOf(st?: StackTrace): string[] | undefined {
+  if (!st) return undefined;
   return st.callFrames.map((f) => `${f.functionName || "(anonymous)"} (${shortFile(f.url)}:${f.lineNumber}:${f.columnNumber})`);
 }
 

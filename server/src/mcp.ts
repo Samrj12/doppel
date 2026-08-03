@@ -53,7 +53,7 @@ async function main() {
   const token = getToken();
   const bridge = new Bridge(PORT, token);
   const doppel = new Doppel(bridge);
-  const server = new McpServer({ name: "doppel", version: "0.6.1" });
+  const server = new McpServer({ name: "doppel", version: "0.6.2" });
 
   // Warn if the connected extension's version drifts from this server's (the two
   // share a wire protocol). Keep EXTENSION_VERSION in lockstep with the manifest.
@@ -394,7 +394,7 @@ async function main() {
     async ({ fullPage, format, quality }) => {
       await ready();
       const r = await doppel.screenshot({ fullPage, format, quality });
-      const mimeType = r.format === "jpeg" ? "image/jpeg" : r.format === "webp" ? "image/webp" : "image/png";
+      const mimeType = `image/${r.format}`;
       return { content: [{ type: "image" as const, data: r.data, mimeType }] };
     }
   );

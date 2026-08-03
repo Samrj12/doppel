@@ -43,7 +43,7 @@ const STRUCTURAL = new Set([
 ]);
 
 interface AXValue {
-  value?: unknown;
+  value?: string | boolean | number;
 }
 interface AXProperty {
   name: string;
@@ -194,7 +194,7 @@ interface RenderItem {
 }
 
 function axText(v: AXValue | undefined): string {
-  return v && typeof v.value === "string" ? (v.value as string) : "";
+  return v && typeof v.value === "string" ? v.value : "";
 }
 
 // Tier-1 element STATE, read straight from the AX properties already in the tree
@@ -257,9 +257,9 @@ export function buildSnapshotTree(
     const childAct = built.reduce((s, c) => s + c.actionable, 0);
     const deeper = (items: RenderItem[]) => items.map((it) => ({ ...it, depth: it.depth + 1 }));
 
-    const roleStr = typeof node.role?.value === "string" ? (node.role.value as string) : "";
+    const roleStr = axText(node.role);
     const name = axText(node.name).trim();
-    const value = typeof node.value?.value === "string" ? (node.value.value as string) : "";
+    const value = axText(node.value);
 
     // Collapse: ignored nodes and structural wrappers contribute only children.
     if (node.ignored || !roleStr || STRUCTURAL.has(roleStr)) {
@@ -878,8 +878,8 @@ export class TabSession {
       const tree = await this.cdp<{ nodes: AXNode[] }>("Accessibility.getFullAXTree", {}).catch(() => null);
       if (tree?.nodes) {
         for (const n of tree.nodes) {
-          const name = typeof n.name?.value === "string" ? n.name.value.toLowerCase() : "";
-          const val = typeof n.value?.value === "string" ? n.value.value.toLowerCase() : "";
+          const name = axText(n.name).toLowerCase();
+          const val = axText(n.value).toLowerCase();
           if (name.includes(needle) || val.includes(needle)) return true;
         }
       }

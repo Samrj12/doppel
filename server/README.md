@@ -10,6 +10,9 @@ locally, nothing leaves your machine.
 
 ## What's new
 
+**0.6.2** - Housekeeping: internal code-quality pass ahead of open-sourcing (tighter types,
+dead-code removal, redundant casts dropped). No behavior or API change.
+
 **0.6.1** - Better tab-group cleanup. The name-to-group map is now persisted so a task
 keeps rejoining its one tab group instead of spawning a fresh group each time the
 extension's background worker restarts. `doppel_cleanup_tabs` gains `all:true` to close every
