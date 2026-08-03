@@ -7,9 +7,10 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import { Bridge } from "./bridge";
 import { Doppel } from "./tools";
-import { getToken, tokenPath } from "./auth";
-import { existsSync, statSync, writeFileSync } from "node:fs";
-import { resolve as resolvePath } from "node:path";
+import { getTokenInfo, tokenPath } from "./auth";
+import { statSync, writeFileSync, realpathSync, mkdirSync } from "node:fs";
+import { resolve as resolvePath, join, sep, basename, delimiter } from "node:path";
+import { homedir, tmpdir } from "node:os";
 
 const PORT = Number(process.env.DOPPEL_PORT ?? 9333);
 
@@ -35,8 +36,8 @@ async function withSnapshot(doppel: Doppel, text: string, includeSnapshot: boole
   return textResult(`${text}\n\n--- page snapshot ---\n${snap}`);
 }
 
-// Security: only allow navigating to web/about URLs. Blocks file://, chrome://,
-// devtools://, etc. that could read local files or hit privileged surfaces.
+// Navigation is restricted to http/https and about:blank; other schemes (file,
+// chrome, data, blob, javascript, devtools, about:* internals) are rejected.
 function assertSafeUrl(url: string): void {
   let u: URL;
   try {
@@ -44,20 +45,69 @@ function assertSafeUrl(url: string): void {
   } catch {
     throw new Error(`invalid URL: ${JSON.stringify(url)}`);
   }
-  if (!["http:", "https:", "about:"].includes(u.protocol)) {
-    throw new Error(`blocked URL scheme '${u.protocol}' - only http, https, about are allowed`);
+  const ok = u.protocol === "http:" || u.protocol === "https:" || url.trim().toLowerCase() === "about:blank";
+  if (!ok) {
+    throw new Error(`blocked URL scheme '${u.protocol}' - only http, https, about:blank are allowed`);
   }
 }
 
+// Uploads are confined to a set of ordinary user folders (extra roots via
+// $DOPPEL_UPLOAD_DIRS). Paths are realpath-resolved so a symlink can't sidestep the
+// check; files outside these roots are refused.
+function uploadRoots(): string[] {
+  const home = homedir();
+  const names = ["Downloads", "Documents", "Desktop", "Pictures"];
+  const roots = names.map((d) => join(home, d));
+  roots.push(tmpdir());
+  // On Windows, OneDrive commonly redirects Desktop/Documents/Pictures under itself.
+  const oneDrive = process.env.OneDrive || process.env.OneDriveConsumer;
+  if (oneDrive) for (const d of names) roots.push(join(oneDrive, d));
+  const extra = process.env.DOPPEL_UPLOAD_DIRS;
+  if (extra) for (const p of extra.split(delimiter)) if (p.trim()) roots.push(resolvePath(p.trim()));
+  return roots;
+}
+
+function assertUploadable(inputPath: string): string {
+  let real: string;
+  try {
+    real = realpathSync(resolvePath(inputPath));
+  } catch {
+    throw new Error(`no such file: ${inputPath}`);
+  }
+  const roots = uploadRoots().map((r) => {
+    try {
+      return realpathSync(r);
+    } catch {
+      return resolvePath(r);
+    }
+  });
+  if (!roots.some((r) => real === r || real.startsWith(r + sep))) {
+    throw new Error(
+      `upload blocked: ${inputPath} is outside the allowed upload folders (Downloads, Documents, Desktop, Pictures, temp, or $DOPPEL_UPLOAD_DIRS)`
+    );
+  }
+  return real;
+}
+
+// saveToFile writes go into a single captures dir. The argument is treated as a
+// filename (any path components are stripped), so writes always land inside it.
+function resolveCapturePath(name: string): string {
+  const dir = process.env.DOPPEL_CAPTURE_DIR ? resolvePath(process.env.DOPPEL_CAPTURE_DIR) : join(homedir(), ".doppel", "captures");
+  mkdirSync(dir, { recursive: true });
+  const file = basename(name);
+  if (!file || file === "." || file === "..") throw new Error(`invalid saveToFile name: ${JSON.stringify(name)}`);
+  return join(dir, file);
+}
+
 async function main() {
-  const token = getToken();
+  const { token, generated } = getTokenInfo();
   const bridge = new Bridge(PORT, token);
   const doppel = new Doppel(bridge);
-  const server = new McpServer({ name: "doppel", version: "0.6.2" });
+  const server = new McpServer({ name: "doppel", version: "0.6.3" });
 
   // Warn if the connected extension's version drifts from this server's (the two
   // share a wire protocol). Keep EXTENSION_VERSION in lockstep with the manifest.
-  const EXTENSION_VERSION = "0.6.1";
+  const EXTENSION_VERSION = "0.6.3";
   bridge.on("hello", (m: { version?: string }) => {
     const v = typeof m.version === "string" ? m.version : "unknown";
     console.error(
@@ -191,15 +241,14 @@ async function main() {
         ref: z.number().int().describe("The [ref] of the upload control (the file input, or the button/label that opens it)."),
         path: z
           .union([z.string(), z.array(z.string()).min(1)])
-          .describe("Absolute path to a local file, or an array of paths for a multi-file input."),
+          .describe("Absolute path to a local file (must be under Downloads/Documents/Desktop/Pictures/temp or $DOPPEL_UPLOAD_DIRS), or an array for a multi-file input."),
         includeSnapshot: z.boolean().optional().describe("Return a fresh snapshot after uploading. Default true."),
       },
     },
     async ({ ref, path, includeSnapshot }) => {
       await ready();
-      const paths = (Array.isArray(path) ? path : [path]).map((p) => resolvePath(p));
+      const paths = (Array.isArray(path) ? path : [path]).map(assertUploadable);
       for (const p of paths) {
-        if (!existsSync(p)) throw new Error(`no such file: ${p}`);
         if (!statSync(p).isFile()) throw new Error(`not a file: ${p}`);
       }
       const r = await doppel.upload(ref, paths);
@@ -446,7 +495,7 @@ async function main() {
         sinceLastAction: z.boolean().optional().describe("Only requests triggered since the last click/type/navigate."),
         body: z.enum(["none", "response", "request", "both"]).optional().describe("With reqid: which body to include. Default 'response'."),
         maxBytes: z.number().int().optional().describe("With reqid: truncate inlined bodies to N bytes (default 10000)."),
-        saveToFile: z.string().optional().describe("With reqid: write the FULL response body to this absolute path instead of inlining it."),
+        saveToFile: z.string().optional().describe("With reqid: write the FULL response body to a file (filename only) in the Doppel captures dir (~/.doppel/captures or $DOPPEL_CAPTURE_DIR), instead of inlining it."),
         limit: z.number().int().optional().describe("Max requests in the list. Default 50."),
         offset: z.number().int().optional().describe("Skip the first N matching requests (paginate)."),
       },
@@ -458,7 +507,7 @@ async function main() {
         if (saveToFile) {
           const full = await doppel.networkBody(reqid);
           if (!full) return textResult(`${text}\n(no response body available to save)`);
-          const p = resolvePath(saveToFile);
+          const p = resolveCapturePath(saveToFile);
           const buf = full.base64 ? Buffer.from(full.text, "base64") : Buffer.from(full.text, "utf8");
           writeFileSync(p, buf);
           return textResult(`${text}\n(full response body written to ${p}, ${buf.length} bytes)`);
@@ -493,9 +542,14 @@ async function main() {
 
   const transport = new StdioServerTransport();
   await server.connect(transport);
-  // stdout is reserved for the MCP protocol; log to stderr.
-  console.error(`[doppel] auth token: ${token}`);
-  console.error(`[doppel] token stored at ${tokenPath()} - paste it into the Doppel extension options.`);
+  // stdout is reserved for the MCP protocol; log to stderr. Show the token only when
+  // it was just generated (first-run pairing); on later starts point at the file.
+  if (generated) {
+    console.error(`[doppel] NEW auth token generated: ${token}`);
+    console.error(`[doppel] paste it into the Doppel extension options (also saved at ${tokenPath()}).`);
+  } else {
+    console.error(`[doppel] auth token is at ${tokenPath()} - paste it into the Doppel extension options if not connected.`);
+  }
   console.error(`[doppel] MCP server up. Bridge on ws://127.0.0.1:${PORT}. Waiting for extension on demand.`);
 }
 

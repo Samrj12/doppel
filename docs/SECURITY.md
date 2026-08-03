@@ -1,56 +1,72 @@
 # Doppel security model
 
 Doppel drives your **real, logged-in browser** through `chrome.debugger`. That is
-god-mode: read any cookie, act as you on any site. So the bridge between the MCP
-server and the extension is a high-value target and is treated as one.
+powerful (read any cookie, act as you on any site), so the boundaries around it are
+treated as load-bearing. This document describes the model, not a checklist.
 
-## Threat model
+## Trust boundaries
 
-| Attacker | Vector | Control |
-| --- | --- | --- |
-| Malicious website | Connect to `ws://127.0.0.1:9333` from a page (incl. DNS-rebinding) | **Origin check** rejects all `http(s)://` origins at the WS handshake |
-| Other local process | Open a socket to the bridge and issue CDP | **Token handshake**: must present the shared secret as the first frame |
-| Network attacker | Reach the bridge remotely | Bridge binds **127.0.0.1 only** |
-| Timing attacker | Probe the token byte-by-byte | Constant-time compare (`crypto.timingSafeEqual`) |
+Doppel is a **local** tool. Two boundaries matter:
 
-## Controls in place
+1. **The localhost bridge** (WebSocket on `127.0.0.1:9333`) between the MCP server and
+   the extension. It accepts only our own extension and our own MCP process.
+2. **The tool surface.** The agent driving Doppel can be steered by untrusted page
+   content, so tool arguments are treated as untrusted and confined to what the task
+   needs.
 
-1. **Origin allowlist (handshake).** `verifyClient` rejects any `http://` or
-   `https://` origin. Browser pages always carry such an origin; our extension
-   carries `chrome-extension://`. This kills the malicious-site and DNS-rebinding
-   vectors before a socket opens.
-2. **Token handshake (post-connect).** The server holds a 256-bit token
-   (`DOPPEL_TOKEN` env, else persisted at `~/.doppel/token`, else generated). A new
-   socket must send `{ "type": "auth", "token": "..." }` as its first message within
-   3s or it is dropped. Until then it cannot run any op and cannot displace the
-   already-connected extension. The extension stores the token in `chrome.storage`
-   (set via its options page).
-3. **Loopback binding.** The WS server binds `127.0.0.1`, never `0.0.0.0`.
-4. **CDP method allowlist (extension-enforced).** The extension executes ONLY a
-   curated allowlist of CDP methods (exactly what the tools need: `Page`/`DOM`/
-   `Accessibility`/`Input` reads and trusted input). Everything else is rejected at
-   `sendCdp`, so even an authenticated-but-compromised server cannot run dangerous
-   CDP (browser-level settings, silent downloads, cookie/storage wipes). Enforced
-   closest to the powerful `chrome.debugger` API, the last line of defense.
-5. **`Runtime.evaluate` off by default.** Arbitrary page JS is the single most
-   dangerous method; it is NOT in the allowlist and only runs when the user opts
-   into "diagnostics" in the extension options (used for the stealth self-check).
-6. **Least privilege + lockfile.** Extension requests only the permissions it uses;
-   `package-lock.json` is committed; deps are minimal.
+## Controls
 
-## Not yet done (tracked hardening)
+**Bridge**
+- **Loopback only.** The WS server binds `127.0.0.1`, never `0.0.0.0`.
+- **Origin allowlist (handshake).** Connections are accepted only from a
+  `chrome-extension://` origin (the extension) or a client with no Origin (the Node MCP
+  process). Browser pages carry an `http(s)://` Origin and are rejected before a socket
+  opens.
+- **Token handshake.** A 256-bit token (`DOPPEL_TOKEN` env, else persisted at
+  `~/.doppel/token`, else generated) must be the first frame within 3s or the socket is
+  dropped. Constant-time compare (`crypto.timingSafeEqual`). The token is shown on
+  stderr only when first generated; afterwards only its file path is printed.
+- **Per-client tab isolation.** When several MCP clients share one browser, a client can
+  operate only on tabs it opened or attached; a tab owned by another client is not
+  reachable from it.
 
-- **Pin the extension ID.** Add a manifest `key` and allowlist the exact
-  `chrome-extension://<id>` origin, instead of accepting any extension origin.
-- **Capability gating for Tier-2.** Network inspect (default) vs intercept (opt-in)
-  and console (opt-in), surfaced via a `doppel_capabilities` discovery tool.
-- **Idle auto-detach + audit log.** Detach `chrome.debugger` when idle and log every
-  command for review.
-- **Rate limiting / payload caps** on the bridge.
+**Extension (closest to `chrome.debugger`, the last line)**
+- **CDP method allowlist.** The extension executes only a curated set of CDP methods
+  (the reads and trusted input the tools need); everything else is rejected at `sendCdp`.
+- **`Runtime.evaluate` off by default.** Arbitrary page JS is not in the allowlist; it
+  runs only when the user opts into "diagnostics" in the extension options.
+- **Navigation scheme allowlist.** Tabs are navigated only to `http`/`https`/`about:blank`;
+  the extension enforces this independently of the server.
+- **Explicit tab targeting.** CDP calls require an explicit tab id.
+
+**Tool surface**
+- **Navigation.** URLs are validated to `http`/`https`/`about:blank` on input, and the
+  final URL after any redirect is re-checked; a navigation that lands off-web is
+  abandoned.
+- **Uploads.** `doppel_upload` reads only from ordinary user folders (Downloads,
+  Documents, Desktop, Pictures, temp, plus `$DOPPEL_UPLOAD_DIRS`); paths are
+  realpath-resolved.
+- **Saved captures.** `doppel_network saveToFile` writes only inside a captures directory
+  (`~/.doppel/captures` or `$DOPPEL_CAPTURE_DIR`); the argument is a filename.
+
+## Residual notes (local trust)
+
+- Files kept **inside the allowed upload folders** are readable via `doppel_upload`; keep
+  secrets elsewhere, or narrow `$DOPPEL_UPLOAD_DIRS`.
+- A local process able to bind `9333` before Doppel could see a client's token handshake.
+  This is inherent to a localhost TCP port and requires local code execution.
+- `~/.doppel/token` is created mode `0600`; on Windows that relies on the per-user profile
+  ACL rather than POSIX permissions.
 
 ## Operational notes
 
-- The token is printed to **stderr** on server start (stdout is the MCP channel).
-  Treat it like a password; it lives in `~/.doppel/token` (mode 0600).
-- Rotate by deleting `~/.doppel/token` (a new one is generated next start) and
-  re-pasting it into the extension options.
+- Treat the token like a password; it lives in `~/.doppel/token`.
+- Rotate by deleting `~/.doppel/token` (a new one is generated next start) and re-pasting
+  it into the extension options.
+
+## Tracked hardening
+
+- Pin the exact extension ID (manifest `key`) instead of accepting any `chrome-extension://`
+  origin.
+- Capability gating and an optional audit log for CDP commands.
+- Connection / payload caps on the bridge.

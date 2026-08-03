@@ -259,9 +259,15 @@ function handleClientMessage(clientId: number, raw: string): void {
   }
   if (typeof msg.id !== "number" || typeof msg.op !== "string") return;
 
-  // Learn ownership from any explicit tabId the client operates on, so this
-  // tab's CDP events route back here.
+  // Ownership is learned from the tabId a client operates on, so this tab's CDP
+  // events route back here. A client may claim only a tab it already owns or one
+  // that is unowned; a tab owned by another client is left to its owner.
   if (typeof msg.tabId === "number") {
+    const owner = tabOwner.get(msg.tabId);
+    if (owner != null && owner !== clientId) {
+      clientSend(c.ws, { id: msg.id, ok: false, error: "tab is owned by another Doppel client" });
+      return;
+    }
     tabOwner.set(msg.tabId, clientId);
     c.owned.add(msg.tabId);
   }
@@ -287,12 +293,14 @@ const wss = new WebSocketServer({
   // chrome-extension:// origin; MCP clients send none). Defeats malicious sites
   // and DNS-rebinding before a socket opens.
   verifyClient: (info, cb) => {
+    // Accept only the extension (chrome-extension://) or a non-browser client
+    // (Node `ws` sends no Origin); everything else is rejected at the handshake.
     const origin = (info.origin || "").toLowerCase();
-    if (origin.startsWith("http://") || origin.startsWith("https://")) {
-      cb(false, 403, "forbidden origin");
+    if (origin === "" || origin.startsWith("chrome-extension://")) {
+      cb(true);
       return;
     }
-    cb(true);
+    cb(false, 403, "forbidden origin");
   },
 });
 

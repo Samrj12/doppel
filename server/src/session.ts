@@ -480,6 +480,12 @@ export class TabSession {
       "Page.getNavigationHistory"
     ).catch(() => null);
     const finalUrl = hist?.entries?.[hist.currentIndex]?.url ?? url;
+    // The final URL after any redirect must still be web; if not, return to
+    // about:blank rather than staying on it.
+    if (!/^https?:\/\//i.test(finalUrl) && finalUrl !== "about:blank") {
+      await this.cdp("Page.navigate", { url: "about:blank" }).catch(() => undefined);
+      throw new Error("navigation blocked: landed on a non-web URL after redirect");
+    }
     return { url: finalUrl };
   }
 

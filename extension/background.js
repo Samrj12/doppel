@@ -77,6 +77,13 @@ function isCdpAllowed(method) {
   return false;
 }
 
+// The extension only navigates to http/https/about:blank; other schemes are refused.
+function isSafeNavUrl(url) {
+  if (typeof url !== "string") return false;
+  const u = url.trim().toLowerCase();
+  return u === "about:blank" || u.startsWith("https://") || u.startsWith("http://");
+}
+
 function log(...args) {
   console.log("[doppel]", ...args);
 }
@@ -264,6 +271,7 @@ async function handleMessage(data) {
         result = await closeDoppelTabs({ all: msg.all, skipActive: msg.skipActive });
         break;
       case "cdp":
+        if (typeof msg.tabId !== "number") throw new Error("cdp requires an explicit tabId");
         result = await sendCdp(msg.tabId, msg.method, msg.params);
         break;
       default:
@@ -344,6 +352,7 @@ async function ensureTabInGroup(tabId, name) {
 }
 
 async function newTab(url, group) {
+  if (url && !isSafeNavUrl(url)) throw new Error("blocked url scheme");
   // active:false so automation never steals the user's focus. CDP input still
   // reaches the tab's renderer; the user can click the group to watch.
   const tab = await chrome.tabs.create({ url: url || "about:blank", active: false });
@@ -453,6 +462,9 @@ async function sendCdp(tabId, method, params) {
   if (!isCdpAllowed(method)) {
     throw new Error(`CDP method blocked by Doppel security policy: ${method}`);
   }
+  if (method === "Page.navigate" && !isSafeNavUrl(params && params.url)) {
+    throw new Error("blocked url scheme");
+  }
   const id = await resolveTabId(tabId);
   if (!attached.has(id)) await attach(id);
   // chrome.debugger.sendCommand resolves directly to the CDP result object
@@ -499,6 +511,7 @@ chrome.alarms.onAlarm.addListener((a) => {
 
 // Popup <-> worker control channel, plus theme reports from the offscreen doc.
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  if (_sender.id !== chrome.runtime.id) return; // only this extension's own pages
   if (!msg || !msg.type) return;
   if (msg.type === "doppel-theme") {
     applyThemeIcon(!!msg.isDark);

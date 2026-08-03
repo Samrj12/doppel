@@ -10,6 +10,12 @@ locally, nothing leaves your machine.
 
 ## What's new
 
+**0.6.3** - Security hardening ahead of open-sourcing. `doppel_upload` reads only from
+common user folders (Downloads, Documents, Desktop, Pictures, temp, or
+`$DOPPEL_UPLOAD_DIRS`), and `doppel_network saveToFile` writes into a captures dir
+(`~/.doppel/captures` or `$DOPPEL_CAPTURE_DIR`). Plus bridge origin-allowlisting and
+per-client tab isolation. No change to normal automation.
+
 **0.6.2** - Housekeeping: internal code-quality pass ahead of open-sourcing (tighter types,
 dead-code removal, redundant casts dropped). No behavior or API change.
 

@@ -17,13 +17,22 @@ export function tokenPath(): string {
 }
 
 export function getToken(): string {
+  return loadOrCreateToken().token;
+}
+
+/** Like getToken, but also reports whether the token was freshly generated this call. */
+export function getTokenInfo(): { token: string; generated: boolean } {
+  return loadOrCreateToken();
+}
+
+function loadOrCreateToken(): { token: string; generated: boolean } {
   const env = process.env.DOPPEL_TOKEN?.trim();
-  if (env) return env;
+  if (env) return { token: env, generated: false };
 
   try {
     if (existsSync(TOKEN_FILE)) {
       const t = readFileSync(TOKEN_FILE, "utf8").trim();
-      if (t) return t;
+      if (t) return { token: t, generated: false };
     }
   } catch {
     // unreadable - fall through and regenerate
@@ -32,7 +41,7 @@ export function getToken(): string {
   const token = randomBytes(32).toString("hex");
   mkdirSync(DIR, { recursive: true });
   writeFileSync(TOKEN_FILE, token, { encoding: "utf8", mode: 0o600 });
-  return token;
+  return { token, generated: true };
 }
 
 /** Constant-time string comparison, so the token check can't be timed. */
