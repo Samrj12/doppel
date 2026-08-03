@@ -15,9 +15,8 @@ import { homedir, tmpdir } from "node:os";
 const PORT = Number(process.env.DOPPEL_PORT ?? 9333);
 
 // D4: after an action, give the agent the fresh page state in the SAME tool call
-// (default on), so it doesn't need a separate snapshot round-trip. A short settle
-// lets the post-action DOM update before we read it.
-const SETTLE_MS = 200;
+// (default on), so it doesn't need a separate snapshot round-trip. The snapshot settles
+// adaptively (waits only while the tree is still hydrating), so there is no fixed delay.
 type ToolText = { content: Array<{ type: "text"; text: string }> };
 
 function textResult(text: string): ToolText {
@@ -26,10 +25,9 @@ function textResult(text: string): ToolText {
 
 async function withSnapshot(doppel: Doppel, text: string, includeSnapshot: boolean): Promise<ToolText> {
   if (!includeSnapshot) return textResult(text);
-  await new Promise((r) => setTimeout(r, SETTLE_MS));
   let snap: string;
   try {
-    snap = await doppel.snapshot();
+    snap = await doppel.snapshot({ settle: true });
   } catch (e) {
     snap = `(snapshot unavailable: ${(e as Error).message})`;
   }
@@ -103,7 +101,7 @@ async function main() {
   const { token, generated } = getTokenInfo();
   const bridge = new Bridge(PORT, token);
   const doppel = new Doppel(bridge);
-  const server = new McpServer({ name: "doppel", version: "0.7.0" });
+  const server = new McpServer({ name: "doppel", version: "0.7.1" });
 
   // Warn if the connected extension's version drifts from this server's (the two
   // share a wire protocol). Keep EXTENSION_VERSION in lockstep with the manifest.

@@ -129,7 +129,7 @@ export class Doppel {
   async reload(ignoreCache?: boolean): Promise<{ url: string; title?: string }> {
     return (await this.active()).reload(ignoreCache);
   }
-  async snapshot(opts?: { interactive?: boolean; grep?: string; offset?: number; limit?: number; within?: number | string }): Promise<string> {
+  async snapshot(opts?: { interactive?: boolean; grep?: string; offset?: number; limit?: number; within?: number | string; settle?: boolean }): Promise<string> {
     return (await this.active()).snapshot(opts);
   }
   async scroll(ref: number): Promise<{ scrolled: number }> {

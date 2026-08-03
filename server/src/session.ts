@@ -202,6 +202,14 @@ function axText(v: AXValue | undefined): string {
   return v && typeof v.value === "string" ? v.value : "";
 }
 
+// Count the actionable (ref-worthy) nodes in a raw AX tree. Used as a cheap stability
+// signal: while late hydration is still adding controls, this keeps changing.
+function countActionable(nodes: AXNode[]): number {
+  let n = 0;
+  for (const node of nodes) if (!node.ignored && ACTIONABLE.has(axText(node.role))) n++;
+  return n;
+}
+
 // Tier-1 element STATE, read straight from the AX properties already in the tree
 // (free; no extra CDP calls). Raw DOM attributes (type=, href=) are NOT in the AX
 // tree - those need DOMSnapshot.captureSnapshot, a next-extension-version add.
@@ -550,7 +558,7 @@ export class TabSession {
   }
 
   async snapshot(
-    opts: { interactive?: boolean; grep?: string; offset?: number; limit?: number; within?: number | string } = {}
+    opts: { interactive?: boolean; grep?: string; offset?: number; limit?: number; within?: number | string; settle?: boolean } = {}
   ): Promise<string> {
     await this.ensureAttached();
     await this.cdp("DOM.enable").catch(() => undefined);
@@ -561,13 +569,46 @@ export class TabSession {
     // id before the ref map is cleared for this snapshot.
     const withinRole = typeof opts.within === "string" ? opts.within : undefined;
     const withinBackendId = typeof opts.within === "number" ? this.requireRef(opts.within) : undefined;
-    const { nodes } = await this.cdp<{ nodes: AXNode[] }>("Accessibility.getFullAXTree", {});
+
+    // After an action the tree can still be hydrating. When asked to settle, wait ONLY
+    // while the actionable set is still changing (the same stability idiom the click
+    // gate uses), capped so a chatty page never blocks; a standalone snapshot reads once.
+    let nodes: AXNode[];
+    let settling = false;
+    if (opts.settle) {
+      const s = await this.settledAXTree();
+      nodes = s.nodes;
+      settling = s.settling;
+    } else {
+      nodes = (await this.cdp<{ nodes: AXNode[] }>("Accessibility.getFullAXTree", {})).nodes;
+    }
+
     this.snapshotMap.clear();
-    return buildSnapshotTree(
+    const tree = buildSnapshotTree(
       nodes,
       { interactive: opts.interactive, grep: opts.grep, offset: opts.offset, limit: opts.limit, withinBackendId, withinRole },
       this.snapshotMap
     );
+    return settling
+      ? `${tree}\n\n(page still settling; if an expected control is missing, doppel_wait_for it or re-snapshot.)`
+      : tree;
+  }
+
+  // Read the AX tree, waiting only while its actionable-element count is still changing
+  // (late-hydrating islands), capped. settling=true means it was still changing at the cap.
+  private async settledAXTree(): Promise<{ nodes: AXNode[]; settling: boolean }> {
+    const deadline = Date.now() + 1000;
+    let prev = (await this.cdp<{ nodes: AXNode[] }>("Accessibility.getFullAXTree", {})).nodes;
+    let prevCount = countActionable(prev);
+    while (Date.now() < deadline) {
+      await delay(120);
+      const next = (await this.cdp<{ nodes: AXNode[] }>("Accessibility.getFullAXTree", {})).nodes;
+      const nextCount = countActionable(next);
+      if (nextCount === prevCount) return { nodes: next, settling: false };
+      prev = next;
+      prevCount = nextCount;
+    }
+    return { nodes: prev, settling: true };
   }
 
   private requireRef(ref: number): number {

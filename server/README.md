@@ -10,6 +10,11 @@ locally, nothing leaves your machine.
 
 ## What's new
 
+**0.7.1** - Snapshots taken right after a click or navigation no longer miss late-hydrating
+controls (e.g. the size buttons on a Shopify product page). The post-action snapshot settles
+adaptively, waiting only while the page's interactive elements are still appearing and capped so
+it never blocks; if something is still not there it says so rather than silently omitting it.
+
 **0.7.0** - Fixes from a real shopping-session field report. New `doppel_scroll` (bring an
 element into view, e.g. to trigger lazy-loading). `doppel_snapshot` gains `within` to scope
 to one element's subtree or a container role like `dialog`/`form`. `doppel_navigate` (and
