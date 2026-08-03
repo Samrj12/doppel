@@ -10,6 +10,13 @@ locally, nothing leaves your machine.
 
 ## What's new
 
+**0.7.0** - Fixes from a real shopping-session field report. New `doppel_scroll` (bring an
+element into view, e.g. to trigger lazy-loading). `doppel_snapshot` gains `within` to scope
+to one element's subtree or a container role like `dialog`/`form`. `doppel_navigate` (and
+back/forward/reload) now report the page title, which catches soft-404s. More keys
+(PageUp/PageDown/Home/End/Space). `grep` now also matches the printed `button "S"` form, and
+"covered by ..." click errors name the blocking element more reliably.
+
 **0.6.3** - Security hardening ahead of open-sourcing. `doppel_upload` reads only from
 common user folders (Downloads, Documents, Desktop, Pictures, temp, or
 `$DOPPEL_UPLOAD_DIRS`), and `doppel_network saveToFile` writes into a captures dir

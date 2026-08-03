@@ -87,6 +87,11 @@ const SPECIAL_KEYS: Record<string, { key: string; code: string; keyCode: number;
   ArrowUp: { key: "ArrowUp", code: "ArrowUp", keyCode: 38 },
   ArrowRight: { key: "ArrowRight", code: "ArrowRight", keyCode: 39 },
   ArrowDown: { key: "ArrowDown", code: "ArrowDown", keyCode: 40 },
+  PageUp: { key: "PageUp", code: "PageUp", keyCode: 33 },
+  PageDown: { key: "PageDown", code: "PageDown", keyCode: 34 },
+  Home: { key: "Home", code: "Home", keyCode: 36 },
+  End: { key: "End", code: "End", keyCode: 35 },
+  Space: { key: " ", code: "Space", keyCode: 32, text: " " },
 };
 
 function delay(ms: number): Promise<void> {
@@ -227,7 +232,7 @@ function flagsOf(node: AXNode): string {
 // named text/headings stay visible too. Populates refMap (ref -> backendDOMNodeId).
 export function buildSnapshotTree(
   nodes: AXNode[],
-  opts: { interactive?: boolean; grep?: string; offset?: number; limit?: number },
+  opts: { interactive?: boolean; grep?: string; offset?: number; limit?: number; withinBackendId?: number; withinRole?: string },
   refMap: Map<number, number>
 ): string {
   const byId = new Map<string, AXNode>();
@@ -290,7 +295,20 @@ export function buildSnapshotTree(
   }
 
   let items: RenderItem[] = [];
-  for (const r of roots) items = items.concat(build(r.nodeId).items);
+  if (opts.withinBackendId != null) {
+    // Scope to one element's subtree via its backend id.
+    const target = nodes.find((n) => n.backendDOMNodeId === opts.withinBackendId);
+    if (!target) return "(within: that element is not on the current page - take a fresh snapshot)";
+    items = build(target.nodeId).items;
+  } else if (opts.withinRole) {
+    // Scope to region(s) matching a role (e.g. "dialog", "form", "navigation").
+    const wr = opts.withinRole.toLowerCase();
+    const targets = nodes.filter((n) => axText(n.role).toLowerCase() === wr);
+    if (!targets.length) return `(within: no "${opts.withinRole}" region on the current page)`;
+    for (const t of targets) items = items.concat(build(t.nodeId).items);
+  } else {
+    for (const r of roots) items = items.concat(build(r.nodeId).items);
+  }
 
   // Dedup: drop a pure-text node whose name just repeats its parent or an
   // adjacent control (e.g. a button's own "Submit" text, or a field's label
@@ -322,7 +340,12 @@ export function buildSnapshotTree(
     const vl = it.value ? ` value=${JSON.stringify(it.value)}` : "";
     return `${indent}${it.role}${nm}${rf}${vl}${it.flags}`;
   };
-  const hay = (it: RenderItem): string => `${it.role} ${it.name} ${it.value}${it.flags}`;
+  const hay = (it: RenderItem): string => {
+    // Include the printed `"name"` form too, so a pattern written against the
+    // rendered line (e.g. `button "S"`) matches, not only the bare name (`S`).
+    const q = it.name ? ` ${JSON.stringify(it.name)}` : "";
+    return `${it.role}${q} ${it.name} ${it.value}${it.flags}`;
+  };
 
   // grep: keep matching items PLUS their ancestor chain (so a hit shows its group
   // path, not a context-less line). Ancestors come from a running depth stack.
@@ -469,31 +492,32 @@ export class TabSession {
     });
   }
 
-  async navigate(url: string): Promise<{ url: string }> {
+  async navigate(url: string): Promise<{ url: string; title?: string }> {
     await this.ensureAttached();
     this.capture.bumpAction();
     await this.cdp("Page.enable");
     const loaded = this.waitForEvent("Page.loadEventFired", 30000).catch(() => undefined);
     await this.cdp("Page.navigate", { url });
     await loaded;
-    const hist = await this.cdp<{ currentIndex: number; entries: Array<{ url: string }> }>(
+    const hist = await this.cdp<{ currentIndex: number; entries: Array<{ url: string; title?: string }> }>(
       "Page.getNavigationHistory"
     ).catch(() => null);
-    const finalUrl = hist?.entries?.[hist.currentIndex]?.url ?? url;
+    const entry = hist?.entries?.[hist.currentIndex];
+    const finalUrl = entry?.url ?? url;
     // The final URL after any redirect must still be web; if not, return to
     // about:blank rather than staying on it.
     if (!/^https?:\/\//i.test(finalUrl) && finalUrl !== "about:blank") {
       await this.cdp("Page.navigate", { url: "about:blank" }).catch(() => undefined);
       throw new Error("navigation blocked: landed on a non-web URL after redirect");
     }
-    return { url: finalUrl };
+    return { url: finalUrl, title: entry?.title };
   }
 
   // Back/forward by jumping to the adjacent navigation-history entry.
-  private async historyGo(delta: number): Promise<{ url: string }> {
+  private async historyGo(delta: number): Promise<{ url: string; title?: string }> {
     await this.ensureAttached();
     await this.cdp("Page.enable");
-    const hist = await this.cdp<{ currentIndex: number; entries: Array<{ id: number; url: string }> }>(
+    const hist = await this.cdp<{ currentIndex: number; entries: Array<{ id: number; url: string; title?: string }> }>(
       "Page.getNavigationHistory"
     );
     const target = hist.entries[hist.currentIndex + delta];
@@ -501,39 +525,49 @@ export class TabSession {
     const loaded = this.waitForEvent("Page.loadEventFired", 30000).catch(() => undefined);
     await this.cdp("Page.navigateToHistoryEntry", { entryId: target.id });
     await loaded;
-    return { url: target.url };
+    return { url: target.url, title: target.title };
   }
 
-  async goBack(): Promise<{ url: string }> {
+  async goBack(): Promise<{ url: string; title?: string }> {
     return this.historyGo(-1);
   }
 
-  async goForward(): Promise<{ url: string }> {
+  async goForward(): Promise<{ url: string; title?: string }> {
     return this.historyGo(1);
   }
 
-  async reload(ignoreCache = false): Promise<{ url: string }> {
+  async reload(ignoreCache = false): Promise<{ url: string; title?: string }> {
     await this.ensureAttached();
     await this.cdp("Page.enable");
     const loaded = this.waitForEvent("Page.loadEventFired", 30000).catch(() => undefined);
     await this.cdp("Page.reload", { ignoreCache });
     await loaded;
-    const hist = await this.cdp<{ currentIndex: number; entries: Array<{ url: string }> }>(
+    const hist = await this.cdp<{ currentIndex: number; entries: Array<{ url: string; title?: string }> }>(
       "Page.getNavigationHistory"
     ).catch(() => null);
-    return { url: hist?.entries?.[hist.currentIndex]?.url ?? "" };
+    const entry = hist?.entries?.[hist.currentIndex];
+    return { url: entry?.url ?? "", title: entry?.title };
   }
 
   async snapshot(
-    opts: { interactive?: boolean; grep?: string; offset?: number; limit?: number } = {}
+    opts: { interactive?: boolean; grep?: string; offset?: number; limit?: number; within?: number | string } = {}
   ): Promise<string> {
     await this.ensureAttached();
     await this.cdp("DOM.enable").catch(() => undefined);
     await this.cdp("Accessibility.enable").catch(() => undefined);
 
+    // `within` scopes the snapshot: a ref (number) to that element's subtree, or a
+    // container role (string) like "dialog"/"form". A ref is resolved to its backend
+    // id before the ref map is cleared for this snapshot.
+    const withinRole = typeof opts.within === "string" ? opts.within : undefined;
+    const withinBackendId = typeof opts.within === "number" ? this.requireRef(opts.within) : undefined;
     const { nodes } = await this.cdp<{ nodes: AXNode[] }>("Accessibility.getFullAXTree", {});
     this.snapshotMap.clear();
-    return buildSnapshotTree(nodes, opts, this.snapshotMap);
+    return buildSnapshotTree(
+      nodes,
+      { interactive: opts.interactive, grep: opts.grep, offset: opts.offset, limit: opts.limit, withinBackendId, withinRole },
+      this.snapshotMap
+    );
   }
 
   private requireRef(ref: number): number {
@@ -680,6 +714,21 @@ export class TabSession {
       }
       return { covered: d ? nodeLabel(d.nodeName, d.attrs) : `node ${cover.id}` };
     }
+    // The corner probes resolved no node (they can fall on transparent quad area).
+    // Hit-test the element's center to name whatever is actually on top, so the
+    // "covered" error points at a real element the caller can act on.
+    {
+      const cc = quadCenter(quads[0]);
+      const cx = Math.round(cc.x);
+      const cy = Math.round(cc.y);
+      if (cx >= 0 && cy >= 0 && cx <= vp.w && cy <= vp.h) {
+        const hit = await this.cdp<{ backendNodeId?: number }>("DOM.getNodeForLocation", { x: cx, y: cy }, 3000).catch(() => null);
+        if (hit?.backendNodeId && hit.backendNodeId !== targetId) {
+          const d = await this.nodeDescriptor(hit.backendNodeId);
+          if (d) return { covered: nodeLabel(d.nodeName, d.attrs) };
+        }
+      }
+    }
     return { covered: "another element" };
   }
 
@@ -786,6 +835,14 @@ export class TabSession {
     await this.cdp("Input.dispatchKeyEvent", { type: "keyDown", ...base }, 5000);
     await this.cdp("Input.dispatchKeyEvent", { type: "keyUp", ...base }, 5000);
     return { key: name };
+  }
+
+  async scroll(ref: number): Promise<{ scrolled: number }> {
+    await this.ensureAttached();
+    this.capture.bumpAction();
+    const backendNodeId = this.requireRef(ref);
+    await this.cdp("DOM.scrollIntoViewIfNeeded", { backendNodeId }, 5000);
+    return { scrolled: ref };
   }
 
   async hover(ref: number): Promise<{ hovered: number; x: number; y: number }> {
@@ -903,7 +960,14 @@ export class TabSession {
     if ((format === "jpeg" || format === "webp") && opts.quality != null) {
       params.quality = Math.max(0, Math.min(100, Math.round(opts.quality)));
     }
-    const r = await this.cdp<{ data: string }>("Page.captureScreenshot", params, 15000);
+    let r: { data: string };
+    try {
+      r = await this.cdp<{ data: string }>("Page.captureScreenshot", params, 15000);
+    } catch {
+      // Busy pages or cross-origin iframes can occasionally stall the first capture;
+      // retry once with a longer window before giving up.
+      r = await this.cdp<{ data: string }>("Page.captureScreenshot", params, 30000);
+    }
     return { data: r.data, format };
   }
 

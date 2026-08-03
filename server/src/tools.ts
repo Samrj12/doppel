@@ -117,20 +117,23 @@ export class Doppel {
 
   // --- Delegations to the active tab ----------------------------------------
 
-  async navigate(url: string): Promise<{ url: string }> {
+  async navigate(url: string): Promise<{ url: string; title?: string }> {
     return (await this.active()).navigate(url);
   }
-  async goBack(): Promise<{ url: string }> {
+  async goBack(): Promise<{ url: string; title?: string }> {
     return (await this.active()).goBack();
   }
-  async goForward(): Promise<{ url: string }> {
+  async goForward(): Promise<{ url: string; title?: string }> {
     return (await this.active()).goForward();
   }
-  async reload(ignoreCache?: boolean): Promise<{ url: string }> {
+  async reload(ignoreCache?: boolean): Promise<{ url: string; title?: string }> {
     return (await this.active()).reload(ignoreCache);
   }
-  async snapshot(opts?: { interactive?: boolean; grep?: string; offset?: number; limit?: number }): Promise<string> {
+  async snapshot(opts?: { interactive?: boolean; grep?: string; offset?: number; limit?: number; within?: number | string }): Promise<string> {
     return (await this.active()).snapshot(opts);
+  }
+  async scroll(ref: number): Promise<{ scrolled: number }> {
+    return (await this.active()).scroll(ref);
   }
   async click(ref: number): Promise<{ clicked: number; x: number; y: number }> {
     return (await this.active()).click(ref);

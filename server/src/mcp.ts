@@ -103,7 +103,7 @@ async function main() {
   const { token, generated } = getTokenInfo();
   const bridge = new Bridge(PORT, token);
   const doppel = new Doppel(bridge);
-  const server = new McpServer({ name: "doppel", version: "0.6.3" });
+  const server = new McpServer({ name: "doppel", version: "0.7.0" });
 
   // Warn if the connected extension's version drifts from this server's (the two
   // share a wire protocol). Keep EXTENSION_VERSION in lockstep with the manifest.
@@ -149,7 +149,7 @@ async function main() {
     async ({ type, url, includeSnapshot }) => {
       await ready();
       const t = type ?? "url";
-      let r: { url: string };
+      let r: { url: string; title?: string };
       if (t === "url") {
         if (!url) throw new Error("url is required when type is 'url'");
         assertSafeUrl(url);
@@ -161,7 +161,7 @@ async function main() {
       } else {
         r = await doppel.reload();
       }
-      return withSnapshot(doppel, `Now at ${r.url}`, includeSnapshot ?? true);
+      return withSnapshot(doppel, `Now at ${r.url}${r.title ? ` (title: ${r.title})` : ""}`, includeSnapshot ?? true);
     }
   );
 
@@ -180,18 +180,39 @@ async function main() {
         grep: z
           .string()
           .optional()
-          .describe("Keep only elements whose role/name/value matches this text or regex (case-insensitive), e.g. 'Dell' or 'button'."),
+          .describe("Keep only elements whose printed line matches this text or regex (case-insensitive), e.g. 'Dell', 'button', or 'button \"S\"'."),
         offset: z.number().int().optional().describe("Skip the first N matching elements (paginate a long page)."),
         limit: z
           .number()
           .int()
           .optional()
           .describe("Max elements to return. Default 500; 300-1000 is a good range. Prefer interactive/grep over a huge limit."),
+        within: z
+          .union([z.number().int(), z.string()])
+          .optional()
+          .describe("Serialize only part of the page: a [ref] to scope to that element's subtree, or a container role like \"dialog\", \"form\", or \"navigation\" to scope to that region. Ignores the rest."),
       },
     },
-    async ({ interactive, grep, offset, limit }) => {
+    async ({ interactive, grep, offset, limit, within }) => {
       await ready();
-      return textResult(await doppel.snapshot({ interactive, grep, offset, limit }));
+      return textResult(await doppel.snapshot({ interactive, grep, offset, limit, within }));
+    }
+  );
+
+  server.registerTool(
+    "doppel_scroll",
+    {
+      description:
+        "Scroll an element into view by its [ref] - e.g. to scroll to the last item of a list to trigger lazy-loading / infinite scroll, then re-snapshot. The snapshot already captures the whole page (all elements, on- or off-screen) and clicks auto-scroll into view, so use this only to trigger scroll-driven loading, not to 'see more'.",
+      inputSchema: {
+        ref: z.number().int().describe("The [ref] of the element to scroll into view."),
+        includeSnapshot: z.boolean().optional().describe("Return a fresh snapshot after scrolling. Default true."),
+      },
+    },
+    async ({ ref, includeSnapshot }) => {
+      await ready();
+      const r = await doppel.scroll(ref);
+      return withSnapshot(doppel, `Scrolled [${r.scrolled}] into view`, includeSnapshot ?? true);
     }
   );
 
