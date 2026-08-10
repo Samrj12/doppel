@@ -10,6 +10,11 @@ locally, nothing leaves your machine.
 
 ## What's new
 
+**0.7.2** - Zero-setup pairing. The extension now authenticates to the local bridge by its
+browser-enforced `chrome-extension://` identity (which a web page cannot forge), so there is no
+token to copy or paste: install the extension and it connects automatically the first time your
+agent uses Doppel. The browser-driving side stays gated by a local token the server reads from disk.
+
 **0.7.1** - Snapshots taken right after a click or navigation no longer miss late-hydrating
 controls (e.g. the size buttons on a Shopify product page). The post-action snapshot settles
 adaptively, waiting only while the page's interactive elements are still appearing and capped so
@@ -64,9 +69,8 @@ claude mcp add doppel -- npx -y doppel-mcp
 *(link coming)*, or load the unpacked `extension/` folder from the repo via
 Developer mode.
 
-**3. Pair them (once):** run any Doppel tool. The server prints an auth token
-(also saved to `~/.doppel/token`). Open the extension's options, paste the token,
-and Save. It connects automatically.
+**3. That's it.** The first time your agent calls a Doppel tool, the extension
+connects automatically. No token, no pairing step.
 
 ## Tools
 
@@ -81,8 +85,10 @@ fresh snapshot by default.
 ## Security
 
 The extension enforces a CDP method allowlist (only the methods the tools need,
-all read-only or trusted-input; no `Fetch` interception), and the localhost bridge
-is token + origin authenticated. Network/console capture is passive monitoring only.
+all read-only or trusted-input; no `Fetch` interception). The localhost bridge
+authenticates the extension by its browser-enforced `chrome-extension://` origin
+(a web page cannot forge it), and gates browser-driving clients with a local token
+read from disk. Network/console capture is passive monitoring only.
 `Runtime.evaluate` is off by default. See `docs/SECURITY.md` in the repo.
 
 ## Config

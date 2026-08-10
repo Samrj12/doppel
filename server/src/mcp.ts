@@ -101,11 +101,11 @@ async function main() {
   const { token, generated } = getTokenInfo();
   const bridge = new Bridge(PORT, token);
   const doppel = new Doppel(bridge);
-  const server = new McpServer({ name: "doppel", version: "0.7.1" });
+  const server = new McpServer({ name: "doppel", version: "0.7.2" });
 
   // Warn if the connected extension's version drifts from this server's (the two
   // share a wire protocol). Keep EXTENSION_VERSION in lockstep with the manifest.
-  const EXTENSION_VERSION = "0.6.3";
+  const EXTENSION_VERSION = "0.6.4";
   bridge.on("hello", (m: { version?: string }) => {
     const v = typeof m.version === "string" ? m.version : "unknown";
     console.error(
@@ -127,7 +127,7 @@ async function main() {
       textResult(
         bridge.connected
           ? "Extension connected and ready."
-          : `Extension NOT connected. Bridge is listening on ws://127.0.0.1:${PORT}. Load the Doppel extension in Chrome/Edge and paste the auth token.`
+          : `Extension NOT connected. Bridge is listening on ws://127.0.0.1:${PORT}. Install the Doppel extension in Chrome/Edge and it pairs automatically. If it is already installed, open its toolbar popup and click Reconnect.`
       )
   );
 
@@ -561,13 +561,10 @@ async function main() {
 
   const transport = new StdioServerTransport();
   await server.connect(transport);
-  // stdout is reserved for the MCP protocol; log to stderr. Show the token only when
-  // it was just generated (first-run pairing); on later starts point at the file.
+  // stdout is reserved for the MCP protocol; log to stderr. The token is used
+  // internally (the extension pairs by origin, no paste); note it only on first run.
   if (generated) {
-    console.error(`[doppel] NEW auth token generated: ${token}`);
-    console.error(`[doppel] paste it into the Doppel extension options (also saved at ${tokenPath()}).`);
-  } else {
-    console.error(`[doppel] auth token is at ${tokenPath()} - paste it into the Doppel extension options if not connected.`);
+    console.error(`[doppel] first run: created a local auth token at ${tokenPath()} (used internally; no setup needed).`);
   }
   console.error(`[doppel] MCP server up. Bridge on ws://127.0.0.1:${PORT}. Waiting for extension on demand.`);
 }

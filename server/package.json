@@ -1,6 +1,6 @@
 {
   "name": "doppel-mcp",
-  "version": "0.7.1",
+  "version": "0.7.2",
   "type": "module",
   "description": "Fast, stealthy browser-automation MCP server that drives your real Chrome/Edge profile over CDP via a companion extension.",
   "license": "MIT",

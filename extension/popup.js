@@ -13,19 +13,16 @@ function render(s) {
   if (connected) {
     state.textContent = "Connected";
     hint.textContent = `Bridge live on port ${s.port}.`;
-  } else if (s && !s.hasToken) {
-    state.textContent = "No token";
-    hint.textContent = "Paste the token printed by the Doppel server in Options, then Reconnect.";
   } else {
     state.textContent = "Disconnected";
-    hint.textContent = "The Doppel server is not reachable. Start it, then Reconnect.";
+    hint.textContent = "Doppel connects automatically when your agent uses it. If it stays disconnected, click Reconnect.";
   }
 }
 
 function refresh() {
   chrome.runtime.sendMessage({ type: "doppel-status-request" }, (resp) => {
     if (chrome.runtime.lastError) {
-      render({ connected: false, hasToken: true });
+      render({ connected: false });
       return;
     }
     render(resp);

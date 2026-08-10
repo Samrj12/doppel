@@ -21,11 +21,13 @@ Doppel is a **local** tool. Two boundaries matter:
 - **Origin allowlist (handshake).** Connections are accepted only from a
   `chrome-extension://` origin (the extension) or a client with no Origin (the Node MCP
   process). Browser pages carry an `http(s)://` Origin and are rejected before a socket
-  opens.
-- **Token handshake.** A 256-bit token (`DOPPEL_TOKEN` env, else persisted at
-  `~/.doppel/token`, else generated) must be the first frame within 3s or the socket is
-  dropped. Constant-time compare (`crypto.timingSafeEqual`). The token is shown on
-  stderr only when first generated; afterwards only its file path is printed.
+  opens. The `chrome-extension://` origin is browser-set and cannot be forged by a web
+  page, so it is what authenticates the extension (no shared secret needed on that side).
+- **Token on the browser-driving side.** The connection that can drive the browser (the
+  Node MCP process, which sends no Origin) must present a 256-bit token (`DOPPEL_TOKEN`
+  env, else persisted at `~/.doppel/token`, else generated) as its first frame within 3s,
+  or the socket is dropped. Constant-time compare (`crypto.timingSafeEqual`). The MCP
+  process reads it from disk, so there is no user setup; the extension does not use it.
 - **Per-client tab isolation.** When several MCP clients share one browser, a client can
   operate only on tabs it opened or attached; a tab owned by another client is not
   reachable from it.
@@ -60,9 +62,10 @@ Doppel is a **local** tool. Two boundaries matter:
 
 ## Operational notes
 
-- Treat the token like a password; it lives in `~/.doppel/token`.
-- Rotate by deleting `~/.doppel/token` (a new one is generated next start) and re-pasting
-  it into the extension options.
+- Treat the token like a password; it lives in `~/.doppel/token` and gates any local
+  process that would drive the browser.
+- Rotate by deleting `~/.doppel/token`; a new one is generated on the next start. The
+  extension needs no change since it does not use the token.
 
 ## Tracked hardening
 

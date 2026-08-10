@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Doppel",
-  "version": "0.6.3",
+  "version": "0.6.4",
   "description": "Agentic browsing in your own browser: let your AI agent drive your real Chrome profile, locally and securely.",
   "icons": {
     "16": "icon16.png",

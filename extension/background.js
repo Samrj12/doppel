@@ -3,21 +3,22 @@
 // Chrome DevTools Protocol commands into the user's real browser via chrome.debugger.
 // All the automation *logic* lives in the server (TS); this stays dumb on purpose.
 //
-// Security: the socket authenticates with a shared token (set in the options page)
-// before the bridge will accept any commands.
+// Security: the bridge identifies this extension by its browser-set
+// chrome-extension:// origin (a web page cannot forge it), so there is no token
+// or pairing step. The bridge separately gates browser-driving clients with a
+// local token it reads from disk.
 
 const WS_URL = "ws://127.0.0.1:9333";
 const DEBUGGER_VERSION = "1.3";
 
 let ws = null;
-let token = null;
 let authed = false;
 let reconnectDelay = 500;
 const attached = new Set(); // tabIds we currently hold a debugger session on
 
 // SECURITY GATE: the extension executes ONLY this curated allowlist of CDP
 // methods (exactly what Doppel's tools need). Everything else is rejected, so a
-// compromised/buggy server (or anything that ever defeats the token) cannot run
+// compromised/buggy server (or anything that ever reaches this socket) cannot run
 // dangerous CDP - browser-level settings, silent downloads, cookie/storage wipes.
 const ALLOWED_CDP = new Set([
   "Page.enable",
@@ -142,19 +143,7 @@ async function ensureThemeWatcher() {
   }
 }
 
-async function loadToken() {
-  const { doppelToken } = await chrome.storage.local.get("doppelToken");
-  token = doppelToken || null;
-  return token;
-}
-
 async function connect() {
-  if (!token) await loadToken();
-  if (!token) {
-    log("no auth token set - open the extension's options and paste the token printed by the Doppel server");
-    return;
-  }
-
   // Never stack connections. A second socket opened while one is already
   // connecting/open was the cause of the reconnect storm (duplicate sockets +
   // the server closing the previous one => endless churn).
@@ -175,7 +164,7 @@ async function connect() {
   sock.onopen = () => {
     reconnectDelay = 500;
     // Auth must be the very first frame.
-    sock.send(JSON.stringify({ type: "auth", token }));
+    sock.send(JSON.stringify({ type: "auth" }));
   };
   sock.onclose = () => {
     if (ws !== sock) return; // a stale socket closed; ignore it
@@ -211,8 +200,7 @@ function handleAuthMessage(data) {
     send({ type: "hello", version: chrome.runtime.getManifest().version });
   } else if (msg.type === "auth_err") {
     setConnected(false);
-    log("auth failed:", msg.error || "invalid token");
-    token = null; // stop reconnect storms until a new token is saved
+    log("auth rejected by bridge:", msg.error || "unknown");
     try {
       ws.close();
     } catch {
@@ -483,21 +471,10 @@ chrome.debugger.onDetach.addListener((source, reason) => {
   send({ type: "detached", tabId: source.tabId, reason });
 });
 
-// Re-connect with the new token whenever it changes in options.
+// The diagnostics flag can change in options; apply it live.
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== "local") return;
   if (changes.doppelAllowEval) allowEval = !!changes.doppelAllowEval.newValue;
-  if (!changes.doppelToken) return;
-  token = changes.doppelToken.newValue || null;
-  if (ws) {
-    try {
-      ws.close();
-    } catch {
-      // ignore
-    }
-    ws = null;
-  }
-  connect();
 });
 
 // Keepalive: MV3 evicts idle workers after ~30s. The server also pings us every
@@ -518,7 +495,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return;
   }
   if (msg.type === "doppel-status-request") {
-    sendResponse({ connected: authed, hasToken: !!token, port: 9333 });
+    sendResponse({ connected: authed, port: 9333 });
     return;
   }
   if (msg.type === "doppel-reconnect") {

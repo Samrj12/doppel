@@ -7,8 +7,8 @@
 // It speaks the EXACT same wire protocol to the extension as the old in-process
 // bridge did, so the shipped extension needs zero changes. Two roles share the
 // single port, told apart by their first auth frame:
-//   - the EXTENSION authenticates with {type:"auth"} and EXECUTES CDP.
-//   - each MCP SERVER authenticates with {type:"client-auth"} and REQUESTS CDP.
+//   - the EXTENSION authenticates with {type:"auth"} (by its browser-set origin) and EXECUTES CDP.
+//   - each MCP SERVER authenticates with {type:"client-auth"} (disk token) and REQUESTS CDP.
 //
 // The daemon is a THIN ROUTER. It holds no Doppel/TabSession logic. It tags each
 // client request with a global id, forwards it to the extension, and routes the
@@ -317,7 +317,12 @@ wss.on("error", (e: NodeJS.ErrnoException) => {
 
 wss.on("listening", () => dlog(`listening on 127.0.0.1:${PORT}`));
 
-wss.on("connection", (ws) => {
+wss.on("connection", (ws, req) => {
+  // The extension proves its identity with the browser-set chrome-extension://
+  // origin, which a web page cannot forge; only browser-driving clients (Node, no
+  // origin) must present the disk token. verifyClient already rejected any other
+  // origin before this point.
+  const isExtOrigin = (req.headers.origin || "").toLowerCase().startsWith("chrome-extension://");
   let authed = false;
   let role: "ext" | "client" | null = null;
   let clientId = 0;
@@ -340,7 +345,9 @@ wss.on("connection", (ws) => {
         /* invalid -> rejected below */
       }
       const goodToken = !!m && typeof m.token === "string" && !!token && safeEqual(m.token as string, token);
-      if (m && m.type === "auth" && goodToken) {
+      // Extension: authenticated by its browser-set origin; older builds may also
+      // send a token, which is still accepted.
+      if (m && m.type === "auth" && (isExtOrigin || goodToken)) {
         authed = true;
         role = "ext";
         clearTimeout(authTimer);
