@@ -279,6 +279,18 @@ const CASES: Case[] = [
     eq(await c.click(await c.open(`<div style="cursor:pointer;width:400px;height:90px;text-align:center" onclick="got('card')">Card text<br><button onclick="event.stopPropagation();got('delete')" style="width:120px;height:50px">Delete</button></div>`), "clickable"), "GOT card")],
   ["link that is filled by a button", async (c) =>
     eq(await c.click(await c.open(`<a href="#x" onclick="got('link')"><button style="padding:12px 30px">Go</button></a>`), "link"), "GOT link")],
+  ["target under a sticky bar is scrolled clear of it", async (c) => {
+    const s = await c.open(`<div style="position:sticky;top:0;height:90px;background:#ddd;z-index:9">Bar</div><div class=gap></div><button id=more onclick="got('more')">Read more</button><div class=gap></div><button style="position:fixed;bottom:0" onclick="const r=more.getBoundingClientRect();window.scrollBy(0,r.top-40);const q=more.getBoundingClientRect();got(document.elementFromPoint(q.left+9,q.top+9).tagName)">Hide it</button>`);
+    eq(await c.click(s, "Hide it"), "GOT DIV"); // the bar is what is there now
+    eq(await c.click(s, "Read more"), "GOT DIV, GOT more");
+  }],
+  ["target under a fixed bottom bar, inside a scrolling panel", async (c) => {
+    const s = await c.open(`<div id=p style="position:fixed;inset:0;overflow:auto"><div class=gap></div><button onclick="got('in')">Inside</button><div class=gap></div></div><div style="position:fixed;bottom:0;left:0;right:0;height:120px;background:#ddd">Cookies</div><button id=go style="position:fixed;top:0;right:0" onclick="p.scrollTop=1500-innerHeight+60">Hide it</button>`);
+    await c.d.click(c.ref(s, "Hide it"));
+    eq(await c.click(s, "Inside"), "GOT in");
+  }],
+  ["button whose own text field lies over it", async (c) =>
+    eq(await c.click(await c.open(`<div style="position:relative;width:170px;height:36px" onclick="got('menu')"><button aria-label="Passengers 1 Adult" style="position:absolute;inset:0;width:100%"></button><input type=text readonly tabindex=-1 value="1 Adult" style="position:absolute;inset:0;width:100%;box-sizing:border-box"></div>`), "button"), "GOT menu")],
   ["full-screen link over the page is refused", async (c) => {
     const s = await c.open(`<div id=app><button onclick="got(1)">Buy</button><a href="#ad" onclick="got('ad')" style="position:fixed;inset:0">&nbsp;</a></div>`);
     await fails(c.d.click(c.ref(s, "Buy")), "covered by <a>");

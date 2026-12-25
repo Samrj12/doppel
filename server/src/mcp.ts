@@ -107,7 +107,7 @@ async function main() {
   const { token, generated } = getTokenInfo();
   const bridge = new Bridge(PORT, token);
   const doppel = new Doppel(bridge);
-  const server = new McpServer({ name: "doppel", version: "0.9.1" });
+  const server = new McpServer({ name: "doppel", version: "0.9.2" });
 
   // Warn if the connected extension's version drifts from this server's (the two
   // share a wire protocol). Keep EXTENSION_VERSION in lockstep with the manifest.

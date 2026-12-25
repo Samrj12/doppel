@@ -1353,6 +1353,7 @@ export class TabSession {
     let prev: Sample | null = null;
     let owned: Owned | null = null;
     let lookedForStandIns = false;
+    let centred = false;
     let idle = 0;
     const adoptStandIns = async (own: Owned): Promise<boolean> => {
       if (lookedForStandIns) return false;
@@ -1430,6 +1431,7 @@ export class TabSession {
         reason = "off-viewport";
         scrollTo = sample.geoms.find((g) => g.quads)?.id ?? id;
       } else if (cover) {
+        const seen = sample.geoms.find((g) => g.quads)!;
         const blocker = await this.describeCover(cover, target.node, own.slottedText);
         if (blocker.sameElement) {
           own.nodes.add(cover.id);
@@ -1446,6 +1448,14 @@ export class TabSession {
             return { ...p.page, at: p.local, sid, attrs };
           }
         }
+        if (cover.sid === sid && !blocker.dialog && !centred) {
+          centred = true;
+          if ((await this.domIndex(sid, 15000))?.isPinnedOver(cover.id, id, sample.vp)) {
+            await this.centre(target.node, seen.quads![0], sample.vp);
+            prev = null;
+            continue;
+          }
+        }
         reason = `covered by ${blocker.label}`;
       } else {
         reason = "covered";
@@ -1455,6 +1465,15 @@ export class TabSession {
       await delay(Math.min(300, 60 * 1.5 ** (idle - 1))); // capped backoff while non-actionable
     }
     throw new Error(`element not actionable within ${timeoutMs}ms (${reason})`);
+  }
+
+  // Scroll so the element sits mid-screen. Chrome only scrolls what is out of view, so ask
+  // for a screen-high area around the element; it moves every scrolling panel it is in.
+  private async centre(n: NodeRef, quad: number[], vp: Viewport): Promise<void> {
+    const b = quadBounds(quad);
+    const h = b.maxY - b.minY;
+    const rect = { x: 0, y: (h - vp.h) / 2, width: Math.max(1, b.maxX - b.minX), height: vp.h };
+    await this.cdp("DOM.scrollIntoViewIfNeeded", { backendNodeId: n.id, rect }, 5000, n.sid).catch(() => undefined);
   }
 
   private async isProxy(cover: NodeRef, target: NodeRef, vp: Viewport): Promise<boolean> {
@@ -1503,7 +1522,7 @@ export class TabSession {
     }
     if (!node?.nodeName) return { label: "another element", clickable: false };
     const attrs = attrMap(node.attributes);
-    return { label: nodeLabel(node.nodeName, attrs), clickable: isClickableNode(node.nodeName, attrs) };
+    return { label: nodeLabel(node.nodeName, attrs), clickable: isClickableNode(node.nodeName, attrs) || node.nodeName === "INPUT" };
   }
 
   // The layout viewport in CSS px: its visible size (to reject off-screen probes) and

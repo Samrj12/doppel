@@ -54,6 +54,7 @@ export class DomIndex {
   private box: Array<Rect | undefined> = [];
   private cursor: Array<string | undefined> = [];
   private fixed: boolean[] = [];
+  private sticky: boolean[] = [];
   private skipsContent: boolean[] = []; // content-visibility: hidden, e.g. hidden=until-found
   private reachable: boolean[] = []; // visible and not pointer-events: none
   private listens = new Set<number>();
@@ -92,6 +93,7 @@ export class DomIndex {
         this.cursor[b + node] = S[cursor];
         this.skipsContent[b + node] = S[contentVisibility] === "hidden";
         this.fixed[b + node] = S[position] === "fixed";
+        this.sticky[b + node] = S[position] === "sticky";
         this.reachable[b + node] = S[visibility] === "visible" && S[pointerEvents] !== "none";
       });
     });
@@ -205,6 +207,19 @@ export class DomIndex {
   private contains(outer: number, inner: number): boolean {
     const [o, n] = [this.box[outer], this.box[inner]];
     return !!o && !!n && n[0] >= o[0] - SLACK && n[1] >= o[1] - SLACK && n[0] + n[2] <= o[0] + o[2] + SLACK && n[1] + n[3] <= o[1] + o[3] + SLACK;
+  }
+
+  // Is `cover` part of something pinned to the screen (a sticky header, a cookie bar) that
+  // `target` is not in? Scrolling moves the target out from under it, unless it fills the
+  // screen.
+  isPinnedOver(cover: number, target: number, view: { w: number; h: number }): boolean {
+    const t = this.at.get(target);
+    for (let k = this.at.get(cover) ?? -1; k >= 0; k = this.parent[k]) {
+      if (!this.fixed[k] && !this.sticky[k]) continue;
+      const b = this.box[k];
+      return t != null && !this.within(t, k) && !!b && !(b[2] >= view.w - SLACK && b[3] >= view.h - SLACK);
+    }
+    return false;
   }
 
   // Is the clickable element `cover` part of the same widget as `target`, laid over it to

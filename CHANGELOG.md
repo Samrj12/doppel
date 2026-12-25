@@ -3,6 +3,10 @@
 Doppel = the `doppel-mcp` server (npm) + the Doppel browser extension (Chrome Web Store).
 Ship the two together; they share a wire protocol and a version number.
 
+## 0.9.2
+- A target under a sticky header or a fixed bar is scrolled clear of it and clicked.
+- A button that its own text field lies over (a passenger or date picker) is clicked.
+
 ## 0.9.1
 - The snapshot after an action waits for data the action loads, such as dropdown options
   fetched when the list opens.
