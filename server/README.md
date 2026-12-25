@@ -10,6 +10,11 @@ locally, nothing leaves your machine.
 
 ## What's new
 
+**0.9.2**
+
+- A target under a sticky header or a fixed bar is scrolled clear of it and clicked.
+- A button that its own text field lies over (a passenger or date picker) is clicked.
+
 **0.9.1**
 
 - The snapshot after an action waits for data the action loads, such as dropdown options
