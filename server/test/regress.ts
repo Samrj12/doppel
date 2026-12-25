@@ -399,6 +399,33 @@ const CASES: Case[] = [
     await c.d.click(c.ref(await c.d.snapshot({ grep: 'option "1950"' }), '"1950"'));
     eq(await c.got(), "GOT 1950");
   }],
+  ...([["at once", 0], ["after a pause for more typing", 400]] as const).map(([when, ms]): Case => [
+    `Enter after typing picks the suggestion, which appears ${when}`,
+    async (c) => {
+      const s = await c.open(`<form onsubmit="event.preventDefault();got('SENT EARLY')"><input id=q role=combobox aria-label=Subject aria-expanded=false><div id=l></div></form><script>let t;q.oninput=()=>{clearTimeout(t);t=setTimeout(()=>requestAnimationFrame(()=>{q.setAttribute("aria-expanded",true);l.innerHTML="<div role=option>"+q.value+"</div>"}),${ms})};q.onkeydown=e=>{if(e.key==="Enter"&&l.firstChild){e.preventDefault();got("picked "+l.textContent);l.innerHTML="";q.setAttribute("aria-expanded",false)}}</script>`);
+      await c.d.batch([{ action: "type", ref: c.ref(s, "Subject"), text: "Maths" }, { action: "press_key", key: "Enter" }]);
+      eq(await c.got(), "GOT picked Maths");
+    },
+  ]),
+  ["Enter after typing in a plain field is not held up", async (c) => {
+    const r = c.ref(await c.open(`<form onsubmit="event.preventDefault();got('sent')"><input aria-label=Name></form>`), "Name");
+    const t0 = Date.now();
+    await c.d.batch([{ action: "type", ref: r, text: "x" }, { action: "press_key", key: "Enter" }]);
+    check(Date.now() - t0 < 700, `took ${Date.now() - t0}ms`);
+    eq(await c.got(), "GOT sent");
+  }],
+  ["first look at a long page is an outline; the rest is one call away", async (c) => {
+    const body = Array.from({ length: 80 }, (_, i) => `<section aria-label="Part ${i}"><h3>Heading ${i}</h3><p>Paragraph text number ${i} that goes on for a while to take up room on the page</p><p>And a second one, ${i}</p><button>Act ${i}</button></section>`).join("");
+    await c.open(`${body}<button onclick="this.previousSibling.querySelector('p').textContent='Changed words'">Edit</button>`);
+    await c.d.reload();
+    const { text } = await c.d.look();
+    const whole = await c.d.snapshot();
+    check(text.length < whole.length * 0.6 && text.includes("Heading 40") && /button "Act 40" \[\d+\]/.test(text) && !text.includes("Paragraph text number 40"), `${text.length} of ${whole.length}`);
+    check(/outline/i.test(text) && whole.includes("Paragraph text number 40"), "must say it is an outline");
+    await c.d.click(c.ref(text, '"Edit"'));
+    const after = await c.d.look();
+    check(after.changesOnly && after.text.includes("Changed words") && !after.text.includes("Heading 40"), after.text.slice(0, 400));
+  }],
   ["changes: a new page or a mostly new page is sent whole", async (c) => {
     const s = await c.open(`<button onclick="document.querySelector('main').innerHTML='<h1>Second</h1>'+'<p>Different text entirely here</p>'.repeat(30)">Swap</button><main>${"<p>First version of the text</p>".repeat(30)}</main>`);
     await c.d.click(c.ref(s, "Swap"));

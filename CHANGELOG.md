@@ -3,6 +3,11 @@
 Doppel = the `doppel-mcp` server (npm) + the Doppel browser extension (Chrome Web Store).
 Ship the two together; they share a wire protocol and a version number.
 
+## 0.10.3
+- Enter, Tab or an arrow key pressed right after typing waits for the page to react, so Enter
+  picks the suggestion instead of sending the form early.
+- The first look at a long page is an outline: controls, headings and regions.
+
 ## 0.10.2
 - A whole-page snapshot cuts long text and folds long option lists. `grep` and `within` print
   them in full.

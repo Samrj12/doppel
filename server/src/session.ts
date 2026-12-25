@@ -93,6 +93,8 @@ const GROUPING = new Set([
 const TEXT_ROLES = new Set(["StaticText", "text", "LineBreak", "caption"]);
 const DEFAULT_SNAPSHOT_LIMIT = 500;
 const MAX_QUERY = 60; // longest link query string printed without urls:true
+const OUTLINE_OVER = 8000;     // chars; the first look at a page longer than this is an outline
+const ALWAYS_SHOWN = new Set(["alert", "status", "log", "alertdialog", "dialog"]);
 const MAX_TEXT = 160;         // longest text printed in a whole-page look
 const MAX_TEXT_CHANGED = 600; // and in a report of changes, where it is what the caller came for
 const MAX_OPTIONS = 12;       // longest option list printed in full
@@ -306,6 +308,7 @@ export interface SnapshotOpts {
   withinNode?: NodeRef;
   since?: SeenPage; // report only what differs from this, when that is shorter
   onSeen?: (page: SeenPage, changesOnly: boolean) => void; // the page as it is now
+  outline?: boolean; // when the page is long, leave out its plain text
   withinRole?: string;
   urls?: boolean;
 }
@@ -477,6 +480,7 @@ export function buildSnapshotTree(
   // grep: keep matching items PLUS their ancestor chain (so a hit shows its group
   // path, not a context-less line). Ancestors come from a running depth stack.
   let kept = items;
+  let outlined = "";
   if (opts.grep) {
     const re = filterRegex(opts.grep);
     const matches = (it: RenderItem) => re.test(hay(it));
@@ -494,6 +498,16 @@ export function buildSnapshotTree(
   }
 
   if (!narrowed) kept = foldOptions(kept);
+  if (opts.outline) {
+    const size = kept.reduce((n, it) => n + render(it).length + 1, 0);
+    printedUrl.clear();
+    if (size > OUTLINE_OVER) {
+      const lean = kept.filter((it) => it.ref != null || it.note || it.role === "heading" || GROUPING.has(it.role) || ALWAYS_SHOWN.has(it.role));
+      const left = kept.length - lean.length;
+      kept = lean;
+      if (left) outlined = `outline: controls, headings and regions. ${left} lines of text left out; doppel_snapshot with grep or within shows them.\n`;
+    }
+  }
   const total = kept.length;
   if (total === 0) {
     return banner + (opts.grep ? `(no elements match grep ${JSON.stringify(opts.grep)})` : "(no actionable elements found)");
@@ -510,7 +524,7 @@ export function buildSnapshotTree(
     const qual = `${opts.grep ? ` matching ${JSON.stringify(opts.grep)}` : ""}${interactive ? " (interactive)" : ""}`;
     header = `showing ${offset + 1}-${shownEnd} of ${total}${qual}${more}\n`;
   }
-  return banner + header + page.map(render).join("\n");
+  return banner + outlined + header + page.map(render).join("\n");
 }
 
 // Text Chrome generates (CSS content) has no element of its own; it is identified by
@@ -694,6 +708,8 @@ process.once("exit", () => {
   for (const d of uploadDirs) rmSync(d, { recursive: true, force: true });
 });
 
+const SUGGEST_CAP_MS = 1000;    // longest wait for a suggestion list to open after typing
+const REACTS_TO_TYPING = new Set(["Enter", "Tab", "ArrowDown", "ArrowUp"]);
 const CLOSING_CAP_MS = 450;     // closing animations of common dialog libraries take 150 to 300ms
 const DIALOG_WAIT_MS = 1200;    // how long a dialog may cover a target before we report it
 const MAX_LAYER_CONTROLS = 12;
@@ -769,6 +785,7 @@ export class TabSession {
   private controls = new Map<string | undefined, Set<number>>(); // renderer -> nodes with an actionable role in the last snapshot
   private frames = new Map<string, { parent?: string; frameId: string }>(); // cross-site iframes: child session -> place
   private lostTo: string | null = null; // the page Chrome ended our session over, while the tab is still open
+  private typedInto: Target | null = null; // what the last action typed into, until the next key press or click
   private mayHaveClosed = false; // a click or key press since the last look
   private acts = 0; // bumps on every input, for the shadow check
   private shadow = shadowEnabled()
@@ -1264,7 +1281,7 @@ export class TabSession {
       };
       const tree = buildSnapshotTree(
         page.nodes,
-        { interactive: opts.interactive, grep: opts.grep, offset: opts.offset, limit: opts.limit, withinNode, withinRole, urls: opts.urls, ...(whole ? { since, onSeen } : {}) },
+        { interactive: opts.interactive, grep: opts.grep, offset: opts.offset, limit: opts.limit, withinNode, withinRole, urls: opts.urls, ...(whole ? { since, onSeen, outline: opts.changes } : {}) },
         (n) => this.refOf(n)
       );
       if (this.shadow) setTimeout(() => void this.shadow?.run(), 0); // after this result is on its way
@@ -1922,7 +1939,10 @@ export class TabSession {
         await this.editCommand("a", 65, "selectAll");
         if (!text) await this.pressKey("Delete");
       }
-      if (text) await this.inputOrDialog(this.cdp("Input.insertText", { text }, 12000));
+      if (text) {
+        await this.inputOrDialog(this.cdp("Input.insertText", { text }, 12000));
+        this.typedInto = target;
+      }
       return { typed: [...text].length };
     });
   }
@@ -1940,6 +1960,27 @@ export class TabSession {
       this.cdp("Input.dispatchKeyEvent", { type: "rawKeyDown", ...ev, commands: [command] }, 5000),
       this.cdp("Input.dispatchKeyEvent", { type: "keyUp", ...ev }, 5000),
     ]);
+  }
+
+  // Enter, Tab and the arrows mean something else once the page has reacted to what was
+  // typed: Enter picks the suggestion instead of sending the form. A person sees the list
+  // before pressing it, so give the page the same chance. A suggestion field gets until its
+  // list opens, capped; any other field until the page is quiet.
+  private async letTypingLand(): Promise<void> {
+    const t = this.typedInto;
+    if (!t) return;
+    await this.waitReady(0, NET_QUIET_CAP_MS);
+    await this.stillGrowing();
+    if (t.role !== "combobox" && t.role !== "searchbox") return;
+    const deadline = Date.now() + SUGGEST_CAP_MS;
+    while (Date.now() < deadline) {
+      const r = await this.cdp<{ nodes?: AXNode[] }>("Accessibility.getPartialAXTree", { backendNodeId: t.node.id, fetchRelatives: false }, 5000, t.node.sid).catch(() => null);
+      const open = r?.nodes?.[0] && axProp(r.nodes[0], "expanded");
+      if (open === undefined || open === null) return; // it doesn't say it has a list
+      if (open === true || open === "true") break;
+      await delay(50);
+    }
+    await this.stillGrowing(); // the list itself
   }
 
   // A key or chord: "Enter", "Shift+Tab", "Control+a", "a", "O", "ArrowDown".
@@ -1988,6 +2029,8 @@ export class TabSession {
       );
     }
     if (modifiers) ev.modifiers = modifiers;
+    if (REACTS_TO_TYPING.has(keyName)) await this.letTypingLand();
+    this.typedInto = null;
     const nav = this.navSeq;
     const pop = this.popupSeq;
     await this.inputOrDialog(
