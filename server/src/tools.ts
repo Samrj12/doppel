@@ -39,15 +39,54 @@ function formatGroupName(raw?: string): string {
 export class Doppel {
   private sessions = new Map<number, TabSession>();
   private activeTabId: number | null = null;
+  // Tabs a Doppel page opened itself (target=_blank links, window.open), by opener.
+  private opened: Array<{ tabId: number; openerTabId: number; url?: string }> = [];
+  private onOpened = new Set<() => void>();
 
   constructor(private bridge: Bridge) {
     // When Chrome tears down a tab's debugger session (tab closed, DevTools
     // opened, crash), mark that session detached so its next op re-attaches (or
     // surfaces a clear error if the tab is truly gone).
-    bridge.on("detached", (m: { tabId?: number }) => {
+    bridge.on("detached", (m: { tabId?: number; reason?: string }) => {
       if (m.tabId == null) return;
       const s = this.sessions.get(m.tabId);
-      if (s) s.markDetached();
+      if (!s) return;
+      s.markDetached();
+      // The tab itself is gone: forget it, so the next op says so instead of
+      // trying to re-attach to a dead id.
+      if (m.reason === "target_closed") {
+        this.sessions.delete(m.tabId);
+        if (this.activeTabId === m.tabId) this.activeTabId = null;
+      }
+    });
+    // A page in a Doppel tab opened a new tab: it belongs to the same task, so Doppel
+    // adopts it (the extension already grouped it with its opener).
+    bridge.on("tabOpened", (m: { tabId?: number; openerTabId?: number; url?: string }) => {
+      if (m.tabId == null || m.openerTabId == null || !this.sessions.has(m.openerTabId)) return;
+      if (!this.sessions.has(m.tabId)) this.sessions.set(m.tabId, new TabSession(this.bridge, m.tabId));
+      this.opened.push({ tabId: m.tabId, openerTabId: m.openerTabId, url: m.url });
+      for (const w of [...this.onOpened]) w();
+    });
+  }
+
+  // The tab `openerTabId` opened after `since` (an index into `opened`), waiting for
+  // the extension's report of it (event-driven, capped).
+  private awaitOpened(openerTabId: number, since: number, capMs: number): Promise<{ tabId: number; url?: string } | null> {
+    const find = () => this.opened.slice(since).find((o) => o.openerTabId === openerTabId) ?? null;
+    const hit = find();
+    if (hit) return Promise.resolve(hit);
+    return new Promise((resolve) => {
+      const check = () => {
+        const h = find();
+        if (h) done(h);
+      };
+      const done = (v: { tabId: number; url?: string } | null) => {
+        clearTimeout(timer);
+        this.onOpened.delete(check);
+        resolve(v);
+      };
+      const timer = setTimeout(() => done(null), capMs);
+      this.onOpened.add(check);
     });
   }
 
@@ -63,7 +102,7 @@ export class Doppel {
 
   /** Name the active tab's group by task purpose (e.g. "27in Monitor"). */
   async setGroup(name: string): Promise<{ group: string }> {
-    const session = await this.active();
+    const session = this.current();
     const formatted = formatGroupName(name);
     await this.bridge.setGroup(session.tabId, formatted);
     return { group: formatted };
@@ -77,6 +116,13 @@ export class Doppel {
     }
     await this.openTab("about:blank");
     return this.sessions.get(this.activeTabId!)!;
+  }
+
+  /** The active session for a page action (click/type/...): never silently a blank new tab. */
+  private current(): TabSession {
+    const s = this.activeTabId != null ? this.sessions.get(this.activeTabId) : undefined;
+    if (!s) throw new Error("no active Doppel tab (it was closed); use doppel_list_tabs / doppel_select_tab, or doppel_navigate to open one");
+    return s;
   }
 
   // --- Multi-tab management (plumbing; MCP tools wired in the next chunk) -----
@@ -121,63 +167,78 @@ export class Doppel {
     return (await this.active()).navigate(url);
   }
   async goBack(): Promise<{ url: string; title?: string }> {
-    return (await this.active()).goBack();
+    return this.current().goBack();
   }
   async goForward(): Promise<{ url: string; title?: string }> {
-    return (await this.active()).goForward();
+    return this.current().goForward();
   }
   async reload(ignoreCache?: boolean): Promise<{ url: string; title?: string }> {
-    return (await this.active()).reload(ignoreCache);
+    return this.current().reload(ignoreCache);
   }
-  async snapshot(opts?: { interactive?: boolean; grep?: string; offset?: number; limit?: number; within?: number | string; settle?: boolean }): Promise<string> {
-    return (await this.active()).snapshot(opts);
+  async snapshot(opts?: { interactive?: boolean; grep?: string; offset?: number; limit?: number; within?: number | string; settle?: boolean; urls?: boolean }): Promise<string> {
+    return this.current().snapshot(opts);
   }
   async scroll(ref: number): Promise<{ scrolled: number }> {
-    return (await this.active()).scroll(ref);
+    return this.current().scroll(ref);
   }
-  async click(ref: number): Promise<{ clicked: number; x: number; y: number }> {
-    return (await this.active()).click(ref);
+  async handleDialog(accept: boolean, promptText?: string): Promise<{ type: string; message: string }> {
+    return this.current().handleDialog(accept, promptText);
+  }
+  // A click that asked for a new tab (target=_blank, window.open) switches the active
+  // tab to it, the way the user would follow the link.
+  async click(ref: number): Promise<{ clicked: number; x: number; y: number; navigated?: boolean; dialog?: { type: string; message: string }; newTab?: { tabId: number; url?: string }; untrackedTab?: string }> {
+    const s = this.current();
+    const since = this.opened.length;
+    const r = await s.click(ref);
+    const { popup, ...rest } = r;
+    if (popup === undefined) return rest;
+    const tab = await this.awaitOpened(s.tabId, since, 5000);
+    if (!tab) return { ...rest, untrackedTab: popup }; // opened, but not reported to Doppel
+    this.activeTabId = tab.tabId;
+    return { ...rest, newTab: { tabId: tab.tabId, url: tab.url || popup } };
   }
   async type(ref: number, text: string): Promise<{ typed: number }> {
-    return (await this.active()).type(ref, text);
+    return this.current().type(ref, text);
   }
-  async pressKey(name: string): Promise<{ key: string }> {
-    return (await this.active()).pressKey(name);
+  async pressKey(name: string): Promise<{ key: string; navigated?: boolean; dialog?: { type: string; message: string } }> {
+    const { popup: _p, ...r } = await this.current().pressKey(name);
+    void _p;
+    return r;
   }
   async hover(ref: number): Promise<{ hovered: number; x: number; y: number }> {
-    return (await this.active()).hover(ref);
+    return this.current().hover(ref);
   }
   async upload(ref: number, paths: string[]): Promise<{ files: string[] }> {
-    return (await this.active()).uploadFiles(ref, paths);
+    return this.current().uploadFiles(ref, paths);
   }
   async networkList(f: NetFilter): Promise<string> {
-    return (await this.active()).networkList(f);
+    return this.current().networkList(f);
   }
   async networkDetail(reqid: number, opts: { body?: "none" | "response" | "request" | "both"; maxBytes?: number }): Promise<string> {
-    return (await this.active()).networkDetail(reqid, opts);
+    return this.current().networkDetail(reqid, opts);
   }
   async networkBody(reqid: number): Promise<{ text: string; base64: boolean } | undefined> {
-    return (await this.active()).bodyOf(reqid);
+    return this.current().bodyOf(reqid);
   }
   async consoleList(f: ConsoleFilter & { pageConsole?: boolean }): Promise<string> {
-    return (await this.active()).consoleList(f);
+    return this.current().consoleList(f);
   }
   async waitForText(text: string, timeoutMs?: number): Promise<boolean> {
-    return (await this.active()).waitForText(text, timeoutMs);
+    return this.current().waitForText(text, timeoutMs);
   }
   async screenshot(opts?: {
     fullPage?: boolean;
     format?: "png" | "jpeg" | "webp";
     quality?: number;
   }): Promise<{ data: string; format: "png" | "jpeg" | "webp" }> {
-    return (await this.active()).screenshot(opts);
+    return this.current().screenshot(opts);
   }
 
   // Apply a sequence of actions in one call (fewer agent round-trips). All ops
   // run against the same active tab, in order; stops at the first failure with a
   // clear "which op" error.
   async batch(ops: BatchOp[]): Promise<{ done: number; log: string[] }> {
-    const session = await this.active();
+    const session = this.current();
     const log: string[] = [];
     for (let i = 0; i < ops.length; i++) {
       const op = ops[i];
@@ -227,6 +288,6 @@ export class Doppel {
     return { done: ops.length, log };
   }
   async evalForDiagnostics(expression: string): Promise<unknown> {
-    return (await this.active()).evalForDiagnostics(expression);
+    return this.current().evalForDiagnostics(expression);
   }
 }

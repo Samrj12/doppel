@@ -101,11 +101,11 @@ async function main() {
   const { token, generated } = getTokenInfo();
   const bridge = new Bridge(PORT, token);
   const doppel = new Doppel(bridge);
-  const server = new McpServer({ name: "doppel", version: "0.7.2" });
+  const server = new McpServer({ name: "doppel", version: "0.8.0" });
 
   // Warn if the connected extension's version drifts from this server's (the two
   // share a wire protocol). Keep EXTENSION_VERSION in lockstep with the manifest.
-  const EXTENSION_VERSION = "0.6.4";
+  const EXTENSION_VERSION = "0.6.5";
   bridge.on("hello", (m: { version?: string }) => {
     const v = typeof m.version === "string" ? m.version : "unknown";
     console.error(
@@ -169,7 +169,7 @@ async function main() {
     "doppel_snapshot",
     {
       description:
-        "Capture a structured accessibility snapshot of the current page. Elements are tagged with a [ref] for doppel_click/doppel_type; refs stay stable across grep/offset within a snapshot. Fast: no screenshot. On dense pages (search results, shopping) use interactive:true and/or grep to cut noise, and offset to page through results.",
+        "Capture a structured accessibility snapshot of the current page. Elements are tagged with a [ref] for doppel_click/doppel_type; refs are numbered over the whole page, so the same control keeps its [ref] across interactive/grep/within/offset views of the same page. Waits for an in-flight navigation and the page's data loads first. An open modal is always announced at the top with its controls. Fast: no screenshot. On dense pages (search results, shopping) use interactive:true and/or grep to cut noise, and offset to page through results.",
       inputSchema: {
         interactive: z
           .boolean()
@@ -188,12 +188,16 @@ async function main() {
         within: z
           .union([z.number().int(), z.string()])
           .optional()
-          .describe("Serialize only part of the page: a [ref] to scope to that element's subtree, or a container role like \"dialog\", \"form\", or \"navigation\" to scope to that region. Ignores the rest."),
+          .describe("Serialize only part of the page: a [ref] to scope to that element's subtree, a container role like dialog, form or navigation, or a region's name (e.g. Customers mention). Ignores the rest."),
+        urls: z
+          .boolean()
+          .optional()
+          .describe("Print each link's url=. On by default when grep or within is set; pass true for a full snapshot."),
       },
     },
-    async ({ interactive, grep, offset, limit, within }) => {
+    async ({ interactive, grep, offset, limit, within, urls }) => {
       await ready();
-      return textResult(await doppel.snapshot({ interactive, grep, offset, limit, within }));
+      return textResult(await doppel.snapshot({ interactive, grep, offset, limit, within, urls }));
     }
   );
 
@@ -229,7 +233,12 @@ async function main() {
     async ({ ref, includeSnapshot }) => {
       await ready();
       const r = await doppel.click(ref);
-      return withSnapshot(doppel, `Clicked [${r.clicked}] at (${r.x.toFixed(0)}, ${r.y.toFixed(0)})`, includeSnapshot ?? true);
+      let msg = `Clicked [${r.clicked}] at (${r.x.toFixed(0)}, ${r.y.toFixed(0)})`;
+      if (r.newTab) msg += `; it opened a new tab ${r.newTab.tabId}${r.newTab.url ? ` (${r.newTab.url})` : ""}, now the active tab (doppel_select_tab to go back)`;
+      else if (r.untrackedTab !== undefined) msg += `; it opened a new tab${r.untrackedTab ? ` (${r.untrackedTab})` : ""} that Doppel could not take over; doppel_navigate there to follow it`;
+      else if (r.navigated) msg += "; the page navigated";
+      if (r.dialog) return textResult(`${msg}; it opened a JavaScript ${r.dialog.type} dialog${r.dialog.message ? ` ${JSON.stringify(r.dialog.message.slice(0, 200))}` : ""}. The page is paused until you answer it with doppel_dialog.`);
+      return withSnapshot(doppel, msg, includeSnapshot ?? true);
     }
   );
 
@@ -279,16 +288,36 @@ async function main() {
   server.registerTool(
     "doppel_press_key",
     {
-      description: "Press a special key (Enter, Tab, Backspace, Delete, Escape, Arrow keys) via trusted native input.",
+      description:
+        "Press a key or chord via trusted native input into the focused element: a special key (Enter, Tab, Backspace, Delete, Escape, ArrowUp/Down/Left/Right, PageUp/PageDown, Home, End, Space), a single character (a, O, 7, /), or either with modifiers (Shift+Tab, Control+a, Alt+ArrowDown).",
       inputSchema: {
-        key: z.string().describe("Key name, e.g. Enter, Tab, ArrowDown"),
+        key: z.string().describe("Key or chord, e.g. Enter, Shift+Tab, Control+a, O"),
         includeSnapshot: z.boolean().optional().describe("Return a fresh snapshot after the keypress. Default true."),
       },
     },
     async ({ key, includeSnapshot }) => {
       await ready();
       const r = await doppel.pressKey(key);
-      return withSnapshot(doppel, `Pressed ${r.key}`, includeSnapshot ?? true);
+      if (r.dialog) return textResult(`Pressed ${r.key}; it opened a JavaScript ${r.dialog.type} dialog${r.dialog.message ? ` ${JSON.stringify(r.dialog.message.slice(0, 200))}` : ""}. The page is paused until you answer it with doppel_dialog.`);
+      return withSnapshot(doppel, `Pressed ${r.key}${r.navigated ? "; the page navigated" : ""}`, includeSnapshot ?? true);
+    }
+  );
+
+  server.registerTool(
+    "doppel_dialog",
+    {
+      description:
+        "Accept or dismiss the JavaScript dialog (alert, confirm, prompt, or leave-page) the active tab is showing. While one is open the page is frozen and other tools report it.",
+      inputSchema: {
+        accept: z.boolean().describe("true = OK / Leave, false = Cancel / Stay."),
+        promptText: z.string().optional().describe("Text to enter before accepting a prompt dialog."),
+        includeSnapshot: z.boolean().optional().describe("Return a fresh snapshot afterwards. Default true."),
+      },
+    },
+    async ({ accept, promptText, includeSnapshot }) => {
+      await ready();
+      const d = await doppel.handleDialog(accept, promptText);
+      return withSnapshot(doppel, `${accept ? "Accepted" : "Dismissed"} ${d.type} dialog${d.message ? ` ${JSON.stringify(d.message.slice(0, 200))}` : ""}`, includeSnapshot ?? true);
     }
   );
 

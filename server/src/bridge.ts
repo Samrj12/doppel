@@ -186,6 +186,10 @@ export class Bridge extends EventEmitter {
       this.emit("detached", msg);
       return;
     }
+    if (msg.type === "tabOpened") {
+      this.emit("tabOpened", msg);
+      return;
+    }
 
     // Otherwise it's a response to one of our requests.
     if (typeof msg.id === "number" && this.pending.has(msg.id)) {

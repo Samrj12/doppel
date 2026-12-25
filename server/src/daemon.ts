@@ -174,6 +174,18 @@ function handleExtMessage(raw: string): void {
     }
     return;
   }
+  if (msg.type === "tabOpened") {
+    // A Doppel tab opened another tab (target=_blank / window.open): it belongs to
+    // the opener's client, which is told so it can adopt it.
+    const { tabId, openerTabId } = msg;
+    if (typeof tabId !== "number" || typeof openerTabId !== "number") return;
+    const owner = tabOwner.get(openerTabId);
+    if (owner == null) return;
+    tabOwner.set(tabId, owner);
+    clients.get(owner)?.owned.add(tabId);
+    routeToOwner(openerTabId, msg);
+    return;
+  }
   if (msg.type === "hello") {
     extVersion = typeof msg.version === "string" ? msg.version : null;
     dlog(`extension hello v${extVersion}`);

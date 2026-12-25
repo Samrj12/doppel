@@ -258,7 +258,19 @@ export class TabCapture {
   private consoles: ConsoleMsg[] = [];
   private msgidSeq = 0;
   private actionSeq = 0;
+  private inflight = new Map<string, number>(); // XHR/Fetch requestId -> actionSeq it started under, while loading
   pageOrigin = "";
+
+  /** XHR/Fetch requests still loading that the CURRENT action started (its own data loads). */
+  inflightForAction(): number {
+    let n = 0;
+    for (const seq of this.inflight.values()) if (seq === this.actionSeq) n++;
+    return n;
+  }
+  /** A new main-frame document replaces the old one; its requests no longer gate settling. */
+  resetInflight(): void {
+    this.inflight.clear();
+  }
 
   /** Called before each user action so requests can be attributed to it (correlation). */
   bumpAction(): void {
@@ -303,6 +315,7 @@ export class TabCapture {
         }
       }
       this.add(req);
+      if (isXhrish(type)) this.inflight.set(p.requestId, this.actionSeq);
       return {};
     }
     if (m === "responseReceived") {
@@ -324,12 +337,14 @@ export class TabCapture {
       const p = raw as LoadingFinished;
       const rec = this.nets.get(p.requestId);
       if (!rec) return {};
+      this.inflight.delete(p.requestId);
       rec.endMs = p.timestamp * 1000;
       rec.size = p.encodedDataLength ?? rec.size;
       return { finished: rec.requestId, xhr: isXhrish(rec.type) };
     }
     if (m === "loadingFailed") {
       const p = raw as LoadingFailed;
+      this.inflight.delete(p.requestId);
       const rec = this.nets.get(p.requestId);
       if (!rec) return {};
       rec.endMs = p.timestamp * 1000;

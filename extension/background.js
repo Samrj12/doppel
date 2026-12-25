@@ -27,6 +27,11 @@ const ALLOWED_CDP = new Set([
   "Page.navigateToHistoryEntry",
   "Page.reload",
   "Page.captureScreenshot",
+  // Read-only: the main frame's id, to tell main-frame navigations from iframe ones.
+  "Page.getFrameTree",
+  // Accept/dismiss an alert/confirm/prompt/beforeunload the page opened (it freezes
+  // the page until handled). Only acts on a dialog that is already showing.
+  "Page.handleJavaScriptDialog",
   // Read-only: layout-viewport scroll offset + size, to map document-space element
   // quads to on-screen coords so clicks land on scrolled (below-the-fold) elements.
   "Page.getLayoutMetrics",
@@ -43,6 +48,9 @@ const ALLOWED_CDP = new Set([
   "DOM.setFileInputFiles",
   "Accessibility.enable",
   "Accessibility.getFullAXTree",
+  // Read-only: the accessibility ancestors of one node, to name the dialog that
+  // covers a click target.
+  "Accessibility.getPartialAXTree",
   // Emulate focus on background (active:false) tabs so synthetic input actually
   // lands; without it, Chrome occlusion-throttles the tab and clicks/types no-op.
   "Emulation.setFocusEmulationEnabled",
@@ -279,6 +287,7 @@ async function listTabs() {
     title: t.title,
     active: t.active,
     windowId: t.windowId,
+    openerTabId: t.openerTabId,
   }));
 }
 
@@ -344,9 +353,53 @@ async function newTab(url, group) {
   // active:false so automation never steals the user's focus. CDP input still
   // reaches the tab's renderer; the user can click the group to watch.
   const tab = await chrome.tabs.create({ url: url || "about:blank", active: false });
+  keepLoaded(tab.id);
   const groupId = await ensureTabInGroup(tab.id, group);
   return { tabId: tab.id, groupId };
 }
+
+// Automation tabs sit in the background by design, which is exactly what Memory
+// Saver discards; a discarded tab loses its page and its debugger session mid-task.
+function keepLoaded(tabId) {
+  chrome.tabs.update(tabId, { autoDiscardable: false }).catch(() => {});
+}
+
+// The tab the user has in front in each window (and the one before it), so a tab a
+// Doppel page opens in the foreground can hand the foreground straight back.
+const frontTab = new Map();
+const prevFrontTab = new Map();
+chrome.tabs.onActivated.addListener(({ tabId, windowId }) => {
+  const cur = frontTab.get(windowId);
+  if (cur === tabId) return;
+  if (cur != null) prevFrontTab.set(windowId, cur);
+  frontTab.set(windowId, tabId);
+});
+chrome.tabs.query({ active: true }).then((tabs) => {
+  for (const t of tabs) if (!frontTab.has(t.windowId)) frontTab.set(t.windowId, t.id);
+}).catch(() => {});
+
+// A page in a Doppel tab opened a new tab (target=_blank link, window.open): it is
+// part of the same task, so it joins the opener's group, stays loaded, and the
+// bridge is told so the owning client can adopt it. Doppel clicks _blank links so
+// Chrome opens them in the background; a tab opened by page script can still take
+// the foreground, so the user's tab is put back in front.
+chrome.tabs.onCreated.addListener(async (tab) => {
+  const opener = tab.openerTabId;
+  if (opener == null || tab.id == null || !attached.has(opener)) return;
+  if (tab.active) {
+    const w = tab.windowId;
+    const back = frontTab.get(w) === tab.id ? prevFrontTab.get(w) : frontTab.get(w);
+    if (back != null && back !== tab.id) chrome.tabs.update(back, { active: true }).catch(() => {});
+  }
+  keepLoaded(tab.id);
+  try {
+    const o = await chrome.tabs.get(opener);
+    if (o.groupId != null && o.groupId >= 0) await chrome.tabs.group({ groupId: o.groupId, tabIds: tab.id });
+  } catch {
+    // grouping is cosmetic; adoption still proceeds
+  }
+  send({ type: "tabOpened", tabId: tab.id, openerTabId: opener, url: tab.pendingUrl || tab.url || "" });
+});
 
 // Move a tab into a purpose-named group (relabels its group by task purpose).
 async function setGroup(tabId, name) {
@@ -364,18 +417,31 @@ async function resolveTabId(tabId) {
 
 async function attach(tabId) {
   const id = await resolveTabId(tabId);
-  try {
-    await chrome.debugger.attach({ tabId: id }, DEBUGGER_VERSION);
-    attached.add(id);
-  } catch (e) {
-    const m = String((e && e.message) || e).toLowerCase();
-    if (m.includes("already attached")) {
-      attached.add(id); // someone (us) already holds it - fine
-    } else {
-      throw e;
-    }
-  }
+  await attachOnce(id);
   return { tabId: id };
+}
+
+// One in-flight attach per tab, shared by every command waiting on it, so commands
+// queued behind an attach still reach Chrome in the order they were sent.
+const attaching = new Map();
+function attachOnce(tabId) {
+  if (attached.has(tabId)) return Promise.resolve();
+  let p = attaching.get(tabId);
+  if (!p) {
+    p = (async () => {
+      try {
+        await chrome.debugger.attach({ tabId }, DEBUGGER_VERSION);
+      } catch (e) {
+        // Already attached (by this extension before a worker restart) is fine;
+        // Chrome's own target record says whether a debugger holds the tab.
+        const t = (await chrome.debugger.getTargets()).find((x) => x.tabId === tabId);
+        if (!t || !t.attached) throw e;
+      }
+      attached.add(tabId);
+    })().finally(() => attaching.delete(tabId));
+    attaching.set(tabId, p);
+  }
+  return p;
 }
 
 async function detach(tabId) {
@@ -446,17 +512,34 @@ async function closeDoppelTabs(opts) {
   return { closed };
 }
 
-async function sendCdp(tabId, method, params) {
+// Called synchronously from the message handler, so commands reach Chrome in the
+// order the server sent them (the server pipelines independent commands and relies
+// on CDP's in-order execution).
+function sendCdp(tabId, method, params) {
   if (!isCdpAllowed(method)) {
-    throw new Error(`CDP method blocked by Doppel security policy: ${method}`);
+    return Promise.reject(new Error(`CDP method blocked by Doppel security policy: ${method}`));
   }
   if (method === "Page.navigate" && !isSafeNavUrl(params && params.url)) {
-    throw new Error("blocked url scheme");
+    return Promise.reject(new Error("blocked url scheme"));
   }
-  const id = await resolveTabId(tabId);
-  if (!attached.has(id)) await attach(id);
-  // chrome.debugger.sendCommand resolves directly to the CDP result object
-  return await chrome.debugger.sendCommand({ tabId: id }, method, params || {});
+  const run = () => command(tabId, method, params || {});
+  return attached.has(tabId) ? run() : attachOnce(tabId).then(run);
+}
+
+async function command(tabId, method, params) {
+  try {
+    // chrome.debugger.sendCommand resolves directly to the CDP result object
+    return await chrome.debugger.sendCommand({ tabId }, method, params);
+  } catch (e) {
+    // Chrome can drop the session without our onDetach listener seeing it (the
+    // worker was asleep). If Chrome's own record says nobody is attached to this
+    // still-open tab, re-attach and send the command once more.
+    const t = (await chrome.debugger.getTargets()).find((x) => x.tabId === tabId);
+    if (!t || t.attached) throw e;
+    attached.delete(tabId);
+    await attachOnce(tabId);
+    return await chrome.debugger.sendCommand({ tabId }, method, params);
+  }
 }
 
 // Forward all CDP events up to the server, tagged with their tab.
