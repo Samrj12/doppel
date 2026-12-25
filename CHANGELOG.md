@@ -3,6 +3,10 @@
 Doppel = the `doppel-mcp` server (npm) + the Doppel browser extension (Chrome Web Store).
 Ship the two together; they share a wire protocol and a version number.
 
+## 0.10.5
+- A page that is left while it is being read is read again, so the answer is always the page
+  that is there now.
+
 ## 0.10.4
 - The first look at a long page is what is on screen, then the headings and controls further
   down. Plain text prints without its role name. Screenshots are at most 1456 pixels wide.
