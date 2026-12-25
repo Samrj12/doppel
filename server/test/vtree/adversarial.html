@@ -1,0 +1,16 @@
+<!doctype html><meta charset=utf-8><title>b</title><main id=m><a href=#rel>Rel link</a><a href="?p=2">Page 2</a><button onclick="history.pushState(0,'','/other/path.html')">Push state</button>
+<x-in id=xi></x-in><button onclick="xi.shadowRoot.getElementById('b').focus()">Focus shadow B</button>
+<x-button id=xb><span id=sl>Save</span></x-button><button onclick="sl.textContent='Saved'">Change slotted</button>
+<div id=host></div><button onclick="const d=document.createElement('dialog');d.innerHTML='<button id=rm>Unmount</button>';host.append(d);d.showModal();rm.onclick=()=>d.remove()">Mount modal</button>
+<input type=checkbox id=ind aria-label=Ind><button onclick="ind.indeterminate=true">Set mixed</button>
+<x-int id=xn></x-int><button onclick="xn.i.ariaLabel='Internal new'">Set internals</button>
+<input id=val aria-label=Val><button onclick="val.setCustomValidity('bad')">Set invalid</button>
+<span id=cl>Cat</span><button id=cb><img aria-labelledby=cl src=data:, width=20 height=20> pic</button><button onclick="cl.textContent='Dog'">Rename chained</button>
+<ul id=ul><li>A<li>B<li>C<li>D</ul><button onclick="ul.append(ul.firstElementChild)">Reorder</button>
+<div id=own aria-owns=ownd role=group aria-label=Owner></div><p id=ownd>Owned text</p><button onclick="ownd.textContent='Owned changed'">Change owned</button><button onclick="own.removeAttribute('aria-owns')">Drop owns</button>
+<div id=hid><button>Inner act</button></div><button onclick="hid.setAttribute('aria-hidden','true')">Aria hide</button><button onclick="hid.removeAttribute('aria-hidden')">Aria show</button><button onclick="hid.inert=true">Make inert</button><button onclick="hid.inert=false">Unmake inert</button>
+<div id=vl style="height:100px;overflow:auto;width:200px"><div style="height:9000px;position:relative" id=vi></div></div><button onclick="vl.scrollTop+=400">Scroll virtual</button>
+<div role=status id=st></div><button onclick="st.textContent='Saved!'">Toast</button><button onclick="document.title='New title'">Retitle</button><button popovertarget=pop>Popover</button><div id=pop popover>Pop content</div>
+<div id=op style="opacity:0"><button>Ghost</button></div><button onclick="op.style.visibility='hidden'">Vis hide</button><button onclick="m.lang='fr';m.insertAdjacentHTML('beforeend','<h2>Added heading</h2>')">Append heading</button></main>
+<script>xi.attachShadow({mode:"open"}).innerHTML="<input id=a aria-label=ShA><input id=b aria-label=ShB>";xb.attachShadow({mode:"open"}).innerHTML="<button><slot></slot></button>";customElements.define("x-int",class extends HTMLElement{constructor(){super();this.i=this.attachInternals();this.i.role="button";this.i.ariaLabel="Internal old"}});
+const draw=()=>{const s=Math.floor(vl.scrollTop/25);vi.innerHTML=Array.from({length:6},(_,k)=>`<div style="position:absolute;top:${(s+k)*25}px">Row ${s+k}</div>`).join("")};vl.onscroll=draw;draw()</script>

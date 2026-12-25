@@ -1,0 +1,13 @@
+<!doctype html><meta charset=utf-8><title>fx</title><style>#cb:checked~#rev{display:block}#rev{display:none}.m:hover .sub{display:block}.sub{display:none}.off .x{display:none}.dot::before{content:"*"}</style>
+<main><input id=inp aria-label=Name><textarea aria-label=Note></textarea><input id=cb type=checkbox aria-label=Tick><p id=rev>Revealed by checked</p>
+<details><summary>More</summary><p>Inside details</p></details><div class=m style="width:200px"><button>Menu</button><a class=sub href=#>Submenu item</a></div>
+<span id=lab>Old label</span><input aria-labelledby=lab><label>Wrapped <b id=wl>one</b><input type=radio name=r></label><label for=z id=zl>For label</label><input id=z>
+<button onclick="lab.textContent='New label'">Rename ref label</button><button onclick="wl.textContent='two'">Rename wrapped</button><button onclick="zl.firstChild.data='Changed for'">Rename for</button>
+<a href=#q>Link with <i id=li>inner</i> text</a><button onclick="li.textContent='CHANGED'">Rename link text</button>
+<div id=wrap><p class=x>Class hidden</p></div><button onclick="wrap.className='off'">Toggle class</button><button onclick="ss.textContent='#wrap{display:none}'">Sheet hide</button><style id=ss></style>
+<button onclick="dlg.showModal()">Open modal</button><dialog id=dlg aria-label=Dlg><button onclick="dlg.close()">Close modal</button></dialog>
+<div role=button aria-pressed=false tabindex=0 onclick="this.ariaPressed='true'">Press</div><p id=ps>Pseudo</p><button onclick="ps.className='dot'">Add pseudo</button>
+<table><tr><th>H<td id=td>cell</table><button onclick="td.innerHTML='<a href=#>cell link</a>'">Cell change</button>
+<ul id=ul><li>one<li>two</ul><button onclick="ul.insertAdjacentHTML('afterbegin','<li>zero')">Add item</button><button onclick="ul.firstElementChild.remove()">Remove item</button>
+<x-c id=xc></x-c><button onclick="xc.shadowRoot.querySelector('p').textContent='shadow new'">Shadow change</button><button onclick="document.querySelector('main').inert=true;setTimeout(()=>document.querySelector('main').inert=false,1500)">Inert</button><button id=dis onclick="inp.disabled=true">Disable input</button>
+<select aria-label=Pick><option>One<option>Two</select><button onclick="document.querySelector('select').selectedIndex=1">Set select</button><button onclick="inp.value='by script'">Set value by script</button></main><script>xc.attachShadow({mode:"open"}).innerHTML="<p>shadow old</p>"</script>
