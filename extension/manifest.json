@@ -1,14 +1,15 @@
 {
   "manifest_version": 3,
   "name": "Doppel",
-  "version": "0.6.5",
+  "version": "0.9.0",
   "description": "Agentic browsing in your own browser: let your AI agent drive your real Chrome profile, locally and securely.",
+  "minimum_chrome_version": "125",
   "icons": {
     "16": "icon16.png",
     "48": "icon48.png",
     "128": "icon128.png"
   },
-  "permissions": ["debugger", "tabs", "tabGroups", "alarms", "storage", "offscreen"],
+  "permissions": ["debugger", "tabs", "tabGroups", "webNavigation", "alarms", "storage", "offscreen"],
   "host_permissions": ["<all_urls>"],
   "action": {
     "default_title": "Doppel",

@@ -40,8 +40,9 @@ extension.
 
 Each permission is used only for the automation described above: `debugger`
 (send the CDP commands), `tabs` / `tabGroups` (target and organize automation
-tabs), `alarms` (keep the local connection alive), `storage` (hold the local
-token), `offscreen` (read the light/dark theme for a legible toolbar icon), and
+tabs), `webNavigation` (tell which automation tab opened a new tab), `alarms` (keep
+the local connection alive), `storage` (hold the extension's settings and tab group
+names), `offscreen` (read the light/dark theme for a legible toolbar icon), and
 host access (automation can be directed at any site you choose).
 
 ## Contact

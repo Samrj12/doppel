@@ -26,6 +26,7 @@ export interface TabInfo {
 export interface CdpEvent {
   type: "event";
   tabId: number;
+  sessionId?: string; // set when the event comes from a cross-site iframe's child session
   method: string;
   params: unknown;
 }
@@ -69,6 +70,10 @@ export class Bridge extends EventEmitter {
   // what the rest of the server cares about (same semantics as before).
   get connected(): boolean {
     return !!this.sock && this.sock.readyState === WebSocket.OPEN && this.authed && this.extConnected;
+  }
+
+  get extensionVersion(): string | null {
+    return this.extVersion;
   }
 
   // --- Connection lifecycle --------------------------------------------------
@@ -278,8 +283,11 @@ export class Bridge extends EventEmitter {
   setGroup(tabId: number, name: string): Promise<{ tabId: number; groupId?: number }> {
     return this.request("setGroup", { tabId, name });
   }
-  attach(tabId?: number): Promise<{ tabId: number }> {
-    return this.request("attach", { tabId });
+  attach(tabId?: number, recover = false): Promise<{ tabId: number }> {
+    return this.request("attach", { tabId, recover });
+  }
+  selectOption(tabId: number, backendNodeId: number, sessionId?: string): Promise<unknown> {
+    return this.request("selectOption", { tabId, backendNodeId, sessionId });
   }
   detach(tabId: number): Promise<{ tabId: number }> {
     return this.request("detach", { tabId });
@@ -290,10 +298,10 @@ export class Bridge extends EventEmitter {
   closeDoppelTabs(opts: { all?: boolean; skipActive?: boolean } = {}): Promise<{ closed: number }> {
     return this.request("closeDoppelTabs", opts);
   }
-  cdp<T = unknown>(method: string, params: Record<string, unknown> = {}, tabId?: number, timeoutMs = 15000): Promise<T> {
+  cdp<T = unknown>(method: string, params: Record<string, unknown> = {}, tabId?: number, timeoutMs = 15000, sessionId?: string): Promise<T> {
     const t0 = performance.now();
     this.dlog(`cdp -> ${method}${tabId != null ? ` (tab ${tabId})` : ""}`);
-    return this.request<T>("cdp", { method, params, tabId }, timeoutMs, `cdp ${method}`).then(
+    return this.request<T>("cdp", { method, params, tabId, sessionId }, timeoutMs, `cdp ${method}`).then(
       (r) => {
         this.dlog(`cdp <- ${method} ok ${(performance.now() - t0).toFixed(0)}ms`);
         return r;

@@ -3,6 +3,40 @@
 Doppel = the `doppel-mcp` server (npm) + the Doppel browser extension (Chrome Web Store).
 Ship the two together; they share a wire protocol and a version number.
 
+## 0.9.0
+- **Iframes.** Snapshots include every visible frame, cross-site ones too, and their
+  elements can be clicked and typed into like any other.
+- **More is clickable.** Elements that respond to clicks without an accessible role now get
+  a ref. Clicks also work on shadow-DOM components, styled radios and checkboxes, stretched
+  row links, and `<select>` options.
+- **Refs are stable.** A ref stays with its element until the page navigates and its number
+  is never reused, so an old ref can't hit the wrong element.
+- **Typing.** Text replaces an active selection, otherwise it is added at the end of the
+  field. `replace: true` overwrites.
+- **New tabs** opened by a click are followed reliably. `doppel_scroll` can scroll the page
+  itself.
+- **Navigation** follows forwarding pages to the real one, and explains when another
+  extension has replaced a page.
+- **Failed navigations** (DNS errors, downloads, empty responses) are reported as failures.
+- **Safer clicks.** A link inside a label or a button on a card is no longer hit by a click
+  meant for the label or card, and a full-page link over the target is refused.
+- **Uploads.** Uploading a new version of the same file works.
+- **`doppel_network`** prints headers only on request and never prints cookie or
+  authorization values. `urls: true` lists full URLs. Large documents can be saved.
+- An invalid `grep` pattern is an error instead of "no matches".
+- The extension needs Chrome 125+ and adds the `webNavigation` permission, used to tell
+  which tab opened a new one.
+
+## 0.8.0
+- **Scrolled pages.** Elements below the fold are no longer reported as covered.
+- **JavaScript dialogs** are reported, and answered with the new `doppel_dialog`.
+- **Navigation** is followed through page events, and a snapshot waits for the new page.
+- **Keys.** `doppel_press_key` takes modifiers and single characters.
+- Styled radios and checkboxes are clicked through their label. An open modal is announced
+  at the top of every snapshot. Links print their url when a snapshot is narrowed.
+
+For 0.6.0 to 0.7.2 see "What's new" in `server/README.md`.
+
 ## 0.5.0
 - New: `doppel_upload` - upload local file(s) to a page's file input WITHOUT the native
   OS file dialog (CDP `DOM.setFileInputFiles`; resolves the real `<input type=file>` from

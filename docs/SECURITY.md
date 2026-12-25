@@ -37,6 +37,11 @@ Doppel is a **local** tool. Two boundaries matter:
   (the reads and trusted input the tools need); everything else is rejected at `sendCdp`.
 - **`Runtime.evaluate` off by default.** Arbitrary page JS is not in the allowlist; it
   runs only when the user opts into "diagnostics" in the extension options.
+- **One fixed page function.** Choosing a `<select>` option runs a function that is
+  hard-coded in the extension. A caller supplies which option, never code.
+- **Child sessions are iframes only.** `Target.setAutoAttach` always runs with parameters
+  fixed in the extension: iframes of the tab being driven, never other targets.
+- **Fixed reload parameters.** `Page.reload` is forwarded with `ignoreCache` only.
 - **Navigation scheme allowlist.** Tabs are navigated only to `http`/`https`/`about:blank`;
   the extension enforces this independently of the server.
 - **Explicit tab targeting.** CDP calls require an explicit tab id.
@@ -48,6 +53,8 @@ Doppel is a **local** tool. Two boundaries matter:
 - **Uploads.** `doppel_upload` reads only from ordinary user folders (Downloads,
   Documents, Desktop, Pictures, temp, plus `$DOPPEL_UPLOAD_DIRS`); paths are
   realpath-resolved.
+- **Captured headers.** `doppel_network` prints headers only when asked, and never the
+  values of `Cookie`, `Set-Cookie`, `Authorization` or `Proxy-Authorization`.
 - **Saved captures.** `doppel_network saveToFile` writes only inside a captures directory
   (`~/.doppel/captures` or `$DOPPEL_CAPTURE_DIR`); the argument is a filename.
 

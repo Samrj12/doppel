@@ -36,9 +36,17 @@ const ALLOWED_CDP = new Set([
   // quads to on-screen coords so clicks land on scrolled (below-the-fold) elements.
   "Page.getLayoutMetrics",
   "DOM.enable",
+  "DOM.getDocument", // read-only: the document node, to scroll the page
   "DOM.scrollIntoViewIfNeeded",
   "DOM.getBoxModel",
   "DOM.getContentQuads",
+  // Read-only: the <iframe> element that hosts a frame, to place its content on the page.
+  "DOM.getFrameOwner",
+  // Focus one element (native controls that are operated by keyboard).
+  "DOM.focus",
+  // Read-only: DOM structure with each node's click-listener flag and cursor, to find
+  // clickable elements that carry no accessibility role.
+  "DOMSnapshot.captureSnapshot",
   "DOM.getNodeForLocation",
   // Read-only: identify the node occluding a click target (tag/role/attrs) so the
   // hit-test can accept a clickable wrapper vs report a real blocker by name.
@@ -65,10 +73,22 @@ const ALLOWED_CDP = new Set([
   "Network.getResponseBody",
   "Network.getRequestPostData",
   "Log.enable",
+  // Read-only counters (DOM nodes, listeners), to tell when a page has stopped building.
+  "Performance.enable",
+  "Performance.getMetrics",
   "Log.disable",
   "Runtime.enable",
   "Runtime.disable",
 ]);
+
+// Cross-site iframes live in their own renderer and need a child session of the tab's
+// debugger session. The parameters are fixed here: iframes only, never paused.
+const AUTO_ATTACH = {
+  autoAttach: true,
+  waitForDebuggerOnStart: false,
+  flatten: true,
+  filter: [{ type: "iframe", exclude: false }],
+};
 
 // Runtime.evaluate runs arbitrary JS in the page - the single most dangerous
 // method. OFF by default; only allowed when the user opts into diagnostics in
@@ -255,7 +275,7 @@ async function handleMessage(data) {
         result = await setGroup(msg.tabId, msg.name);
         break;
       case "attach":
-        result = await attach(msg.tabId);
+        result = await attach(msg.tabId, !!msg.recover);
         break;
       case "detach":
         result = await detach(msg.tabId);
@@ -268,7 +288,11 @@ async function handleMessage(data) {
         break;
       case "cdp":
         if (typeof msg.tabId !== "number") throw new Error("cdp requires an explicit tabId");
-        result = await sendCdp(msg.tabId, msg.method, msg.params);
+        result = await sendCdp(msg.tabId, msg.method, msg.params, msg.sessionId);
+        break;
+      case "selectOption":
+        if (typeof msg.tabId !== "number") throw new Error("selectOption requires an explicit tabId");
+        result = await selectOption(msg.tabId, msg.backendNodeId, msg.sessionId);
         break;
       default:
         throw new Error("unknown op: " + op);
@@ -383,9 +407,17 @@ chrome.tabs.query({ active: true }).then((tabs) => {
 // bridge is told so the owning client can adopt it. Doppel clicks _blank links so
 // Chrome opens them in the background; a tab opened by page script can still take
 // the foreground, so the user's tab is put back in front.
-chrome.tabs.onCreated.addListener(async (tab) => {
-  const opener = tab.openerTabId;
-  if (opener == null || tab.id == null || !attached.has(opener)) return;
+// webNavigation names the tab whose page did the opening. (tabs.Tab.openerTabId does
+// not: for a page in a background tab it is the tab the user has in front.)
+chrome.webNavigation.onCreatedNavigationTarget.addListener(async (d) => {
+  const opener = d.sourceTabId;
+  if (!attached.has(opener)) return;
+  let tab;
+  try {
+    tab = await chrome.tabs.get(d.tabId);
+  } catch {
+    return; // closed again already
+  }
   if (tab.active) {
     const w = tab.windowId;
     const back = frontTab.get(w) === tab.id ? prevFrontTab.get(w) : frontTab.get(w);
@@ -398,7 +430,7 @@ chrome.tabs.onCreated.addListener(async (tab) => {
   } catch {
     // grouping is cosmetic; adoption still proceeds
   }
-  send({ type: "tabOpened", tabId: tab.id, openerTabId: opener, url: tab.pendingUrl || tab.url || "" });
+  send({ type: "tabOpened", tabId: tab.id, openerTabId: opener, url: d.url || "" });
 });
 
 // Move a tab into a purpose-named group (relabels its group by task purpose).
@@ -415,10 +447,44 @@ async function resolveTabId(tabId) {
   return tab.id;
 }
 
-async function attach(tabId) {
+// recover: the caller is about to navigate away, so a tab showing a page Chrome won't
+// let us debug (another extension's page, chrome://) is first moved to about:blank.
+async function attach(tabId, recover) {
   const id = await resolveTabId(tabId);
-  await attachOnce(id);
+  try {
+    await attachOnce(id);
+  } catch (e) {
+    const tab = await chrome.tabs.get(id); // throws if the tab is gone
+    if (isDebuggableUrl(tab.url)) throw e;
+    if (!recover) throw new Error(`Chrome does not allow control of the page this tab is showing (${tab.url}). ${BLOCKED_HINT}`);
+    await leavePage(id);
+    await attachOnce(id);
+  }
   return { tabId: id };
+}
+
+const BLOCKED_HINT = "Usually another extension, such as an ad blocker, replaced the page with its own; navigate to a different URL";
+
+function isDebuggableUrl(url) {
+  return !url || isSafeNavUrl(url);
+}
+
+// Move a tab to about:blank with the tabs API and wait for that navigation to commit.
+function leavePage(tabId) {
+  return new Promise((resolve, reject) => {
+    const done = (d) => {
+      if (d.tabId !== tabId || d.frameId !== 0) return;
+      chrome.webNavigation.onCommitted.removeListener(done);
+      resolve();
+    };
+    const fail = (e) => {
+      chrome.webNavigation.onCommitted.removeListener(done);
+      reject(e);
+    };
+    chrome.webNavigation.onCommitted.addListener(done);
+    chrome.tabs.update(tabId, { url: "about:blank" }).catch(fail);
+    setTimeout(() => fail(new Error("the tab would not leave its current page")), 5000);
+  });
 }
 
 // One in-flight attach per tab, shared by every command waiting on it, so commands
@@ -512,46 +578,157 @@ async function closeDoppelTabs(opts) {
   return { closed };
 }
 
+// Two replies run to megabytes on a big page, nearly all of it fields the server never
+// reads. They are cut down here, before being serialized across to the server.
+const AX_PROPS = new Set([
+  "disabled", "checked", "expanded", "selected", "required", "readonly", "invalid", "pressed", "modal", "focused", "url",
+]);
+const pick = (v) => (v && v.value !== undefined ? { value: v.value } : undefined);
+function trimAxTree({ nodes }) {
+  const out = [];
+  for (const n of nodes) {
+    if (n.role && n.role.value === "InlineTextBox") continue; // repeats its StaticText parent
+    const name = pick(n.name);
+    // Where the name came from matters only when it was a <label>.
+    const sources = name && n.name.sources && n.name.sources.filter((s) => s.nativeSourceValue && s.nativeSourceValue.relatedNodes);
+    if (sources && sources.length) name.sources = sources;
+    const properties = n.properties && n.properties.filter((p) => AX_PROPS.has(p.name));
+    out.push({
+      nodeId: n.nodeId,
+      ignored: n.ignored || undefined,
+      ignoredReasons: n.ignored && n.ignoredReasons ? n.ignoredReasons.map((r) => ({ name: r.name })) : undefined,
+      role: pick(n.role),
+      name,
+      value: pick(n.value),
+      properties: properties && properties.length ? properties : undefined,
+      childIds: n.childIds && n.childIds.length ? n.childIds : undefined,
+      backendDOMNodeId: n.backendDOMNodeId,
+    });
+  }
+  return { nodes: out };
+}
+function trimDomSnapshot({ documents, strings }) {
+  // Keep only the strings the kept fields point at.
+  const kept = [];
+  const at = new Map();
+  const str = (i) => {
+    if (i < 0 || i === undefined) return -1;
+    let k = at.get(i);
+    if (k === undefined) at.set(i, (k = kept.push(strings[i]) - 1));
+    return k;
+  };
+  const ATTRS = new Set(["id", "class", "role", "aria-label", "aria-hidden", "title", "alt", "inert"]);
+  const TEXT = 3;
+  const docs = documents.map(({ nodes: n, layout: l }) => ({
+    nodes: {
+      parentIndex: n.parentIndex,
+      nodeType: n.nodeType,
+      nodeName: n.nodeName.map(str),
+      nodeValue: n.nodeValue.map((v, i) => (n.nodeType[i] === TEXT ? str(v) : -1)),
+      backendNodeId: n.backendNodeId,
+      attributes: n.attributes.map((a) => {
+        const o = [];
+        for (let k = 0; k + 1 < a.length; k += 2) if (ATTRS.has(strings[a[k]])) o.push(str(a[k]), str(a[k + 1]));
+        return o;
+      }),
+      contentDocumentIndex: n.contentDocumentIndex,
+      isClickable: n.isClickable,
+    },
+    layout: { nodeIndex: l.nodeIndex, styles: l.styles.map((s) => s.map(str)), bounds: l.bounds },
+  }));
+  return { documents: docs, strings: kept };
+}
+const TRIM = { "Accessibility.getFullAXTree": trimAxTree, "DOMSnapshot.captureSnapshot": trimDomSnapshot };
+
 // Called synchronously from the message handler, so commands reach Chrome in the
 // order the server sent them (the server pipelines independent commands and relies
 // on CDP's in-order execution).
-function sendCdp(tabId, method, params) {
+function sendCdp(tabId, method, params, sessionId) {
+  if (method === "Target.setAutoAttach") {
+    const run = () => command(tabId, method, AUTO_ATTACH, sessionId);
+    return attached.has(tabId) ? run() : notAttached(tabId);
+  }
   if (!isCdpAllowed(method)) {
     return Promise.reject(new Error(`CDP method blocked by Doppel security policy: ${method}`));
   }
   if (method === "Page.navigate" && !isSafeNavUrl(params && params.url)) {
     return Promise.reject(new Error("blocked url scheme"));
   }
-  const run = () => command(tabId, method, params || {});
-  return attached.has(tabId) ? run() : attachOnce(tabId).then(run);
+  if (method === "Page.reload") params = { ignoreCache: !!(params && params.ignoreCache) };
+  const trim = TRIM[method];
+  const run = () => {
+    const reply = command(tabId, method, params || {}, sessionId);
+    return trim ? reply.then(trim) : reply;
+  };
+  return attached.has(tabId) ? run() : notAttached(tabId);
 }
 
-async function command(tabId, method, params) {
+// The server attaches a tab (and sets the session up) before using it. If the session is
+// gone without it having heard, tell it, so that it attaches again.
+async function notAttached(tabId) {
+  const tab = await chrome.tabs.get(tabId); // throws if the tab is gone
+  send({ type: "detached", tabId, reason: "lost", url: tab.pendingUrl || tab.url || "" });
+  throw new Error("Doppel was detached from this tab; try again");
+}
+
+// Choose an <option> of a <select>. The browser's own dropdown is a separate OS window
+// that background tabs cannot open, so the choice is applied in the page by this one
+// fixed function: select it, then fire the input and change events a user's pick fires.
+// The caller supplies only which option; it cannot supply code.
+const SELECT_OPTION_FN = `function () {
+  const select = this.closest("select");
+  if (!select) return "not a select option";
+  if (select.disabled || this.disabled || this.closest("optgroup:disabled")) return "disabled";
+  if (this.selected && !select.multiple) return "";
+  this.selected = select.multiple ? !this.selected : true;
+  select.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+  select.dispatchEvent(new Event("change", { bubbles: true }));
+  return "";
+}`;
+async function selectOption(tabId, backendNodeId, sessionId) {
+  if (!attached.has(tabId)) return notAttached(tabId);
+  const { object } = await command(tabId, "DOM.resolveNode", { backendNodeId }, sessionId);
+  const r = await command(
+    tabId,
+    "Runtime.callFunctionOn",
+    { objectId: object.objectId, functionDeclaration: SELECT_OPTION_FN, returnByValue: true },
+    sessionId
+  );
+  await command(tabId, "Runtime.releaseObject", { objectId: object.objectId }, sessionId).catch(() => {});
+  if (r.exceptionDetails) throw new Error("the page threw while the option was being selected");
+  if (r.result.value) throw new Error(`cannot select this option (${r.result.value})`);
+  return {};
+}
+
+async function command(tabId, method, params, sessionId) {
+  const target = sessionId ? { tabId, sessionId } : { tabId };
   try {
     // chrome.debugger.sendCommand resolves directly to the CDP result object
-    return await chrome.debugger.sendCommand({ tabId }, method, params);
+    return await chrome.debugger.sendCommand(target, method, params);
   } catch (e) {
-    // Chrome can drop the session without our onDetach listener seeing it (the
-    // worker was asleep). If Chrome's own record says nobody is attached to this
-    // still-open tab, re-attach and send the command once more.
+    // Chrome can drop the session without our onDetach listener seeing it (the worker was
+    // asleep). Chrome's own record says whether that happened.
     const t = (await chrome.debugger.getTargets()).find((x) => x.tabId === tabId);
     if (!t || t.attached) throw e;
     attached.delete(tabId);
-    await attachOnce(tabId);
-    return await chrome.debugger.sendCommand({ tabId }, method, params);
+    return notAttached(tabId);
   }
 }
 
 // Forward all CDP events up to the server, tagged with their tab.
 chrome.debugger.onEvent.addListener((source, method, params) => {
   if (source.tabId == null) return;
-  send({ type: "event", tabId: source.tabId, method, params });
+  send({ type: "event", tabId: source.tabId, sessionId: source.sessionId, method, params });
 });
 
 // If Chrome tears down a session (tab closed, DevTools opened, crash), tell the server.
-chrome.debugger.onDetach.addListener((source, reason) => {
-  if (source.tabId != null) attached.delete(source.tabId);
-  send({ type: "detached", tabId: source.tabId, reason });
+// Chrome reports "target_closed" both when the tab closed and when it moved to a page
+// that may not be debugged, so say which: `url` is set when the tab is still open.
+chrome.debugger.onDetach.addListener(async (source, reason) => {
+  if (source.tabId == null) return;
+  attached.delete(source.tabId);
+  const tab = await chrome.tabs.get(source.tabId).catch(() => null);
+  send({ type: "detached", tabId: source.tabId, reason, url: tab ? tab.pendingUrl || tab.url || "" : undefined });
 });
 
 // The diagnostics flag can change in options; apply it live.

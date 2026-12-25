@@ -10,6 +10,40 @@ locally, nothing leaves your machine.
 
 ## What's new
 
+**0.9.0** - Reliability release. Update the extension together with the server.
+
+- **Iframes.** Snapshots include every visible frame, cross-site ones too, and their
+  elements can be clicked and typed into like any other.
+- **More is clickable.** Elements that respond to clicks without an accessible role now get
+  a ref. Clicks also work on shadow-DOM components, styled radios and checkboxes, stretched
+  row links, and `<select>` options.
+- **Refs are stable.** A ref stays with its element until the page navigates and its number
+  is never reused, so an old ref can't hit the wrong element.
+- **Typing.** Text replaces an active selection, otherwise it is added at the end of the
+  field. `replace: true` overwrites.
+- **New tabs** opened by a click are followed reliably. `doppel_scroll` can scroll the page
+  itself.
+- **Navigation** follows forwarding pages to the real one, and explains when another
+  extension has replaced a page.
+- **Failed navigations** (DNS errors, downloads, empty responses) are reported as failures.
+- **Safer clicks.** A link inside a label or a button on a card is no longer hit by a click
+  meant for the label or card, and a full-page link over the target is refused.
+- **Uploads.** Uploading a new version of the same file works.
+- **`doppel_network`** prints headers only on request and never prints cookie or
+  authorization values. `urls: true` lists full URLs. Large documents can be saved.
+- An invalid `grep` pattern is an error instead of "no matches".
+- The extension needs Chrome 125+ and adds the `webNavigation` permission, used to tell
+  which tab opened a new one.
+
+**0.8.0** - Not published separately; included in 0.9.0.
+
+- **Scrolled pages.** Elements below the fold are no longer reported as covered.
+- **JavaScript dialogs** are reported, and answered with the new `doppel_dialog`.
+- **Navigation** is followed through page events, and a snapshot waits for the new page.
+- **Keys.** `doppel_press_key` takes modifiers and single characters.
+- Styled radios and checkboxes are clicked through their label. An open modal is announced
+  at the top of every snapshot. Links print their url when a snapshot is narrowed.
+
 **0.7.2** - Zero-setup pairing. The extension now authenticates to the local bridge by its
 browser-enforced `chrome-extension://` identity (which a web page cannot forge), so there is no
 token to copy or paste: install the extension and it connects automatically the first time your
@@ -65,8 +99,8 @@ quantity stepper) are verified and retried so bursts don't drop.
 claude mcp add doppel -- npx -y doppel-mcp
 ```
 
-**2. Install the Doppel browser extension** (Chrome or Edge): from the Web Store
-*(link coming)*, or load the unpacked `extension/` folder from the repo via
+**2. Install the Doppel browser extension** (Chrome or Edge): from the
+[Chrome Web Store](https://chromewebstore.google.com/detail/doppel/igdhjegjecnkipnpdccnhegbogodkjgl), or load the unpacked `extension/` folder from the repo via
 Developer mode.
 
 **3. That's it.** The first time your agent calls a Doppel tool, the extension
@@ -76,7 +110,7 @@ connects automatically. No token, no pairing step.
 
 `doppel_navigate` (url/back/forward/reload), `doppel_snapshot` (queryable:
 `interactive` / `grep` / `offset` / `limit`), `doppel_click`, `doppel_type`,
-`doppel_upload`, `doppel_press_key`, `doppel_hover`, `doppel_wait_for`, `doppel_screenshot`,
+`doppel_upload`, `doppel_press_key`, `doppel_dialog`, `doppel_scroll`, `doppel_hover`, `doppel_wait_for`, `doppel_screenshot`,
 `doppel_batch` (array of actions in one call), `doppel_network` (request feed + detail +
 `sinceLastAction`), `doppel_console` (errors/warnings, opt-in page console), and multi-tab
 (`doppel_list_tabs` / `new_tab` / `select_tab` / `close_tab`). Actions return a
@@ -94,8 +128,7 @@ read from disk. Network/console capture is passive monitoring only.
 ## Config
 
 - `DOPPEL_PORT` (default `9333`), `DOPPEL_TOKEN` (override the generated token).
-- **Single-instance:** one extension, one bridge, one port. Drive Doppel from one
-  MCP session at a time.
+- Several MCP sessions can share the browser; each drives only its own tabs.
 
 ## License
 

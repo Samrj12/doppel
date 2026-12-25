@@ -7,11 +7,17 @@ import { Bridge } from "./bridge";
 import { TabSession } from "./session";
 import { NetFilter, ConsoleFilter } from "./capture";
 
+interface NewTab {
+  newTab?: { tabId: number; url?: string };
+  untrackedTab?: string;
+}
+
 export interface BatchOp {
   action: "click" | "type" | "press_key" | "hover";
   ref?: number;
   text?: string;
   key?: string;
+  replace?: boolean;
 }
 
 // Tab groups are named by TASK PURPOSE (e.g. "27in Monitor", "Job Apply"),
@@ -47,17 +53,22 @@ export class Doppel {
     // When Chrome tears down a tab's debugger session (tab closed, DevTools
     // opened, crash), mark that session detached so its next op re-attaches (or
     // surfaces a clear error if the tab is truly gone).
-    bridge.on("detached", (m: { tabId?: number; reason?: string }) => {
+    bridge.on("detached", (m: { tabId?: number; reason?: string; url?: string }) => {
       if (m.tabId == null) return;
       const s = this.sessions.get(m.tabId);
       if (!s) return;
-      s.markDetached();
+      s.markDetached(m.url);
       // The tab itself is gone: forget it, so the next op says so instead of
-      // trying to re-attach to a dead id.
-      if (m.reason === "target_closed") {
+      // trying to re-attach to a dead id. (With a url, the tab is still open.)
+      if (m.reason === "target_closed" && m.url === undefined) {
         this.sessions.delete(m.tabId);
         if (this.activeTabId === m.tabId) this.activeTabId = null;
       }
+    });
+    // The extension restarted or its connection dropped: every debugger session went with
+    // it. Each tab re-attaches, fully set up, on its next use.
+    bridge.on("disconnected", () => {
+      for (const s of this.sessions.values()) s.markDetached();
     });
     // A page in a Doppel tab opened a new tab: it belongs to the same task, so Doppel
     // adopts it (the extension already grouped it with its opener).
@@ -181,29 +192,33 @@ export class Doppel {
   async scroll(ref: number): Promise<{ scrolled: number }> {
     return this.current().scroll(ref);
   }
+  async scrollPage(to: "up" | "down" | "top" | "bottom", pages?: number): Promise<{ y: number; height: number; viewport: number }> {
+    return this.current().scrollPage(to, pages);
+  }
   async handleDialog(accept: boolean, promptText?: string): Promise<{ type: string; message: string }> {
     return this.current().handleDialog(accept, promptText);
   }
-  // A click that asked for a new tab (target=_blank, window.open) switches the active
+  // An action that asked for a new tab (target=_blank, window.open) switches the active
   // tab to it, the way the user would follow the link.
-  async click(ref: number): Promise<{ clicked: number; x: number; y: number; navigated?: boolean; dialog?: { type: string; message: string }; newTab?: { tabId: number; url?: string }; untrackedTab?: string }> {
-    const s = this.current();
+  private async follow<T extends { popup?: string }>(s: TabSession, act: () => Promise<T>): Promise<Omit<T, "popup"> & NewTab> {
     const since = this.opened.length;
-    const r = await s.click(ref);
-    const { popup, ...rest } = r;
+    const { popup, ...rest } = await act();
     if (popup === undefined) return rest;
     const tab = await this.awaitOpened(s.tabId, since, 5000);
     if (!tab) return { ...rest, untrackedTab: popup }; // opened, but not reported to Doppel
     this.activeTabId = tab.tabId;
     return { ...rest, newTab: { tabId: tab.tabId, url: tab.url || popup } };
   }
-  async type(ref: number, text: string): Promise<{ typed: number }> {
-    return this.current().type(ref, text);
+  async click(ref: number) {
+    const s = this.current();
+    return this.follow(s, () => s.click(ref));
   }
-  async pressKey(name: string): Promise<{ key: string; navigated?: boolean; dialog?: { type: string; message: string } }> {
-    const { popup: _p, ...r } = await this.current().pressKey(name);
-    void _p;
-    return r;
+  async type(ref: number, text: string, replace?: boolean): Promise<{ typed: number }> {
+    return this.current().type(ref, text, replace);
+  }
+  async pressKey(name: string) {
+    const s = this.current();
+    return this.follow(s, () => s.pressKey(name));
   }
   async hover(ref: number): Promise<{ hovered: number; x: number; y: number }> {
     return this.current().hover(ref);
@@ -214,7 +229,7 @@ export class Doppel {
   async networkList(f: NetFilter): Promise<string> {
     return this.current().networkList(f);
   }
-  async networkDetail(reqid: number, opts: { body?: "none" | "response" | "request" | "both"; maxBytes?: number }): Promise<string> {
+  async networkDetail(reqid: number, opts: { body?: "none" | "response" | "request" | "both"; headers?: boolean; maxBytes?: number }): Promise<string> {
     return this.current().networkDetail(reqid, opts);
   }
   async networkBody(reqid: number): Promise<{ text: string; base64: boolean } | undefined> {
@@ -240,6 +255,7 @@ export class Doppel {
   async batch(ops: BatchOp[]): Promise<{ done: number; log: string[] }> {
     const session = this.current();
     const log: string[] = [];
+    const showsState = new Map<number, boolean>(); // did the run's first click change the control's signature?
     for (let i = 0; i < ops.length; i++) {
       const op = ops[i];
       // A CLICK that's part of a same-target run (the prev or next op clicks the same ref,
@@ -257,7 +273,11 @@ export class Doppel {
         switch (op.action) {
           case "click":
             if (op.ref == null) throw new Error("click requires 'ref'");
-            if (confirmClick) await session.clickConfirmed(op.ref, before);
+            if (confirmClick) {
+              const first = !showsState.has(op.ref);
+              const changed = await session.clickConfirmed(op.ref, before, first || !showsState.get(op.ref) ? 1 : 5);
+              if (first) showsState.set(op.ref, changed);
+            }
             else await session.click(op.ref);
             log.push(`click [${op.ref}]`);
             break;
@@ -268,7 +288,7 @@ export class Doppel {
             break;
           case "type":
             if (op.ref == null || op.text == null) throw new Error("type requires 'ref' and 'text'");
-            await session.type(op.ref, op.text);
+            await session.type(op.ref, op.text, op.replace);
             log.push(`type [${op.ref}]`);
             break;
           case "press_key":

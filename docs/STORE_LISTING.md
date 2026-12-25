@@ -54,6 +54,8 @@ server, start it, paste the token here, and your agent is connected.
 - **tabs** - Enumerate, create, and select the tabs that the user's automation
   targets and reports on.
 
+- **webNavigation** - Identify which automated tab opened a new tab (a link that opens in
+  a new tab), so the new tab joins the same task and group. No browsing history is stored.
 - **tabGroups** - Place automation-created tabs into a labeled, color-coded group
   so they stay visually separate from the user's own tabs.
 

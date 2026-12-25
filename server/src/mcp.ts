@@ -23,6 +23,12 @@ function textResult(text: string): ToolText {
   return { content: [{ type: "text", text }] };
 }
 
+function newTabNote(r: { newTab?: { tabId: number; url?: string }; untrackedTab?: string }): string {
+  if (r.newTab) return `; it opened a new tab ${r.newTab.tabId}${r.newTab.url ? ` (${r.newTab.url})` : ""}, now the active tab (doppel_select_tab to go back)`;
+  if (r.untrackedTab !== undefined) return `; it opened a new tab${r.untrackedTab ? ` (${r.untrackedTab})` : ""} that Doppel could not take over; doppel_navigate there to follow it`;
+  return "";
+}
+
 async function withSnapshot(doppel: Doppel, text: string, includeSnapshot: boolean): Promise<ToolText> {
   if (!includeSnapshot) return textResult(text);
   let snap: string;
@@ -101,11 +107,11 @@ async function main() {
   const { token, generated } = getTokenInfo();
   const bridge = new Bridge(PORT, token);
   const doppel = new Doppel(bridge);
-  const server = new McpServer({ name: "doppel", version: "0.8.0" });
+  const server = new McpServer({ name: "doppel", version: "0.9.0" });
 
   // Warn if the connected extension's version drifts from this server's (the two
   // share a wire protocol). Keep EXTENSION_VERSION in lockstep with the manifest.
-  const EXTENSION_VERSION = "0.6.5";
+  const EXTENSION_VERSION = "0.9.0";
   bridge.on("hello", (m: { version?: string }) => {
     const v = typeof m.version === "string" ? m.version : "unknown";
     console.error(
@@ -126,7 +132,9 @@ async function main() {
     async () =>
       textResult(
         bridge.connected
-          ? "Extension connected and ready."
+          ? bridge.extensionVersion === EXTENSION_VERSION
+            ? "Extension connected and ready."
+            : `Extension connected, but it is v${bridge.extensionVersion ?? "unknown"} and this server expects v${EXTENSION_VERSION}. Basic actions work; iframes, select options and following new tabs need the matching extension. Ask the user to update it at chrome://extensions.`
           : `Extension NOT connected. Bridge is listening on ws://127.0.0.1:${PORT}. Install the Doppel extension in Chrome/Edge and it pairs automatically. If it is already installed, open its toolbar popup and click Reconnect.`
       )
   );
@@ -169,7 +177,7 @@ async function main() {
     "doppel_snapshot",
     {
       description:
-        "Capture a structured accessibility snapshot of the current page. Elements are tagged with a [ref] for doppel_click/doppel_type; refs are numbered over the whole page, so the same control keeps its [ref] across interactive/grep/within/offset views of the same page. Waits for an in-flight navigation and the page's data loads first. An open modal is always announced at the top with its controls. Fast: no screenshot. On dense pages (search results, shopping) use interactive:true and/or grep to cut noise, and offset to page through results.",
+        "Capture a structured accessibility snapshot of the current page. Elements are tagged with a [ref] for doppel_click/doppel_type; a [ref] stays with its element until the page navigates and is never reused. Includes iframes, and elements that are clickable without an accessible role (shown as `clickable`). Waits for an in-flight navigation and the page's data loads first. An open modal is always announced at the top with its controls. Fast: no screenshot. On dense pages (search results, shopping) use interactive:true and/or grep to cut noise, and offset to page through results.",
       inputSchema: {
         interactive: z
           .boolean()
@@ -192,7 +200,7 @@ async function main() {
         urls: z
           .boolean()
           .optional()
-          .describe("Print each link's url=. On by default when grep or within is set; pass true for a full snapshot."),
+          .describe("Print each link's full url=. When grep or within is set links already print url= with long query strings cut to ?… (url=[N] means same as ref N); pass true for complete URLs."),
       },
     },
     async ({ interactive, grep, offset, limit, within, urls }) => {
@@ -205,16 +213,28 @@ async function main() {
     "doppel_scroll",
     {
       description:
-        "Scroll an element into view by its [ref] - e.g. to scroll to the last item of a list to trigger lazy-loading / infinite scroll, then re-snapshot. The snapshot already captures the whole page (all elements, on- or off-screen) and clicks auto-scroll into view, so use this only to trigger scroll-driven loading, not to 'see more'.",
+        "Scroll the page (`to`) or bring an element into view (`ref`), e.g. to trigger lazy-loading or infinite scroll. The snapshot already covers on- and off-screen elements and clicks scroll by themselves, so use this only for content that loads on scroll. In a scrolling panel, pass the ref of its last item.",
       inputSchema: {
-        ref: z.number().int().describe("The [ref] of the element to scroll into view."),
+        ref: z.number().int().optional().describe("The [ref] of the element to scroll into view."),
+        to: z.enum(["down", "up", "bottom", "top"]).optional().describe("Scroll the page itself instead of to an element."),
+        pages: z.number().positive().max(100).optional().describe("With down/up: how many screenfuls. Default 1."),
         includeSnapshot: z.boolean().optional().describe("Return a fresh snapshot after scrolling. Default true."),
       },
     },
-    async ({ ref, includeSnapshot }) => {
+    async ({ ref, to, pages, includeSnapshot }) => {
       await ready();
-      const r = await doppel.scroll(ref);
-      return withSnapshot(doppel, `Scrolled [${r.scrolled}] into view`, includeSnapshot ?? true);
+      if ((ref == null) === (to == null)) throw new Error("pass either 'ref' or 'to'");
+      let msg: string;
+      if (ref != null) {
+        msg = `Scrolled [${(await doppel.scroll(ref)).scrolled}] into view`;
+      } else {
+        const r = await doppel.scrollPage(to!, pages);
+        msg =
+          r.height <= r.viewport
+            ? "The page itself does not scroll (it fits its window). If a panel inside it scrolls, pass the ref of an item in that panel"
+            : `Page scrolled to ${Math.round(r.y)} of ${Math.round(r.height - r.viewport)}px`;
+      }
+      return withSnapshot(doppel, msg, includeSnapshot ?? true);
     }
   );
 
@@ -233,9 +253,10 @@ async function main() {
     async ({ ref, includeSnapshot }) => {
       await ready();
       const r = await doppel.click(ref);
-      let msg = `Clicked [${r.clicked}] at (${r.x.toFixed(0)}, ${r.y.toFixed(0)})`;
-      if (r.newTab) msg += `; it opened a new tab ${r.newTab.tabId}${r.newTab.url ? ` (${r.newTab.url})` : ""}, now the active tab (doppel_select_tab to go back)`;
-      else if (r.untrackedTab !== undefined) msg += `; it opened a new tab${r.untrackedTab ? ` (${r.untrackedTab})` : ""} that Doppel could not take over; doppel_navigate there to follow it`;
+      const how = r.how === "keyboard" ? " with the keyboard (it has no visible area)" : r.how === "option" ? " (selected the option)" : ` at (${r.x}, ${r.y})`;
+      let msg = `Clicked [${r.clicked}]${how}`;
+      const tab = newTabNote(r);
+      if (tab) msg += tab;
       else if (r.navigated) msg += "; the page navigated";
       if (r.dialog) return textResult(`${msg}; it opened a JavaScript ${r.dialog.type} dialog${r.dialog.message ? ` ${JSON.stringify(r.dialog.message.slice(0, 200))}` : ""}. The page is paused until you answer it with doppel_dialog.`);
       return withSnapshot(doppel, msg, includeSnapshot ?? true);
@@ -246,16 +267,17 @@ async function main() {
     "doppel_type",
     {
       description:
-        "Type text into an element by its [ref]. Waits until actionable, focuses it, and inserts trusted text (works with React/controlled inputs).",
+        "Type text into a field by its [ref] with trusted input (works with React/controlled inputs). Adds to the end of what the field holds; pass replace:true to overwrite it. If the field already has focus, text goes in at the caret or over the selection.",
       inputSchema: {
         ref: z.number().int().describe("The [ref] of the input/textarea from a snapshot"),
         text: z.string().describe("The text to type"),
+        replace: z.boolean().optional().describe("Replace the field's current content instead of adding to it. Default false."),
         includeSnapshot: z.boolean().optional().describe("Return a fresh snapshot after typing. Default true."),
       },
     },
-    async ({ ref, text, includeSnapshot }) => {
+    async ({ ref, text, replace, includeSnapshot }) => {
       await ready();
-      const r = await doppel.type(ref, text);
+      const r = await doppel.type(ref, text, replace);
       return withSnapshot(doppel, `Typed ${r.typed} chars into [${ref}]`, includeSnapshot ?? true);
     }
   );
@@ -299,7 +321,7 @@ async function main() {
       await ready();
       const r = await doppel.pressKey(key);
       if (r.dialog) return textResult(`Pressed ${r.key}; it opened a JavaScript ${r.dialog.type} dialog${r.dialog.message ? ` ${JSON.stringify(r.dialog.message.slice(0, 200))}` : ""}. The page is paused until you answer it with doppel_dialog.`);
-      return withSnapshot(doppel, `Pressed ${r.key}${r.navigated ? "; the page navigated" : ""}`, includeSnapshot ?? true);
+      return withSnapshot(doppel, `Pressed ${r.key}${newTabNote(r) || (r.navigated ? "; the page navigated" : "")}`, includeSnapshot ?? true);
     }
   );
 
@@ -508,6 +530,7 @@ async function main() {
               action: z.enum(["click", "type", "press_key", "hover"]),
               ref: z.number().int().optional().describe("Element [ref] (click/type/hover)."),
               text: z.string().optional().describe("Text to type (type)."),
+              replace: z.boolean().optional().describe("Overwrite the field's content (type)."),
               key: z.string().optional().describe("Key name (press_key)."),
             })
           )
@@ -530,7 +553,7 @@ async function main() {
     "doppel_network",
     {
       description:
-        "See the page's network activity, captured read-only from the moment the tab attaches. Without `reqid`, returns a compact one-line-per-request list; pass `reqid` for full detail plus the response body. Successful static assets (images/fonts/scripts/css) are hidden unless `includeStatic`. Filter with `grep` (URL), `status`, `method`, `resourceType`, `failedOnly`, `xhrOnly` (just API calls), or `sinceLastAction` (only what the last click/type/navigate triggered).",
+        "See the page's network activity, captured read-only from the moment the tab attaches. Without `reqid`, returns a compact one-line-per-request list; pass `reqid` for one request's status, timing and response body (`headers:true` adds headers). Successful static assets (images/fonts/scripts/css) are hidden unless `includeStatic`. Filter with `grep` (URL), `status`, `method`, `resourceType`, `failedOnly`, `xhrOnly` (just API calls), or `sinceLastAction` (only what the last click/type/navigate triggered).",
       inputSchema: {
         reqid: z.number().int().optional().describe("Drill into one request by its [id] from the list (full detail + body)."),
         grep: z.string().optional().describe("Keep requests whose URL matches this substring or regex (case-insensitive)."),
@@ -544,26 +567,26 @@ async function main() {
         body: z.enum(["none", "response", "request", "both"]).optional().describe("With reqid: which body to include. Default 'response'."),
         maxBytes: z.number().int().optional().describe("With reqid: truncate inlined bodies to N bytes (default 10000)."),
         saveToFile: z.string().optional().describe("With reqid: write the FULL response body to a file (filename only) in the Doppel captures dir (~/.doppel/captures or $DOPPEL_CAPTURE_DIR), instead of inlining it."),
+        headers: z.boolean().optional().describe("With reqid: include request and response headers (cookie and authorization values are always hidden). Default false."),
+        urls: z.boolean().optional().describe("In the list: print only each request's id and full, unshortened URL."),
         limit: z.number().int().optional().describe("Max requests in the list. Default 50."),
         offset: z.number().int().optional().describe("Skip the first N matching requests (paginate)."),
       },
     },
-    async ({ reqid, grep, status, method, resourceType, failedOnly, xhrOnly, includeStatic, sinceLastAction, body, maxBytes, saveToFile, limit, offset }) => {
+    async ({ reqid, grep, status, method, resourceType, failedOnly, xhrOnly, includeStatic, sinceLastAction, body, maxBytes, saveToFile, headers, urls, limit, offset }) => {
       await ready();
       if (reqid != null) {
-        const text = await doppel.networkDetail(reqid, { body, maxBytes });
-        if (saveToFile) {
-          const full = await doppel.networkBody(reqid);
-          if (!full) return textResult(`${text}\n(no response body available to save)`);
-          const p = resolveCapturePath(saveToFile);
-          const buf = full.base64 ? Buffer.from(full.text, "base64") : Buffer.from(full.text, "utf8");
-          writeFileSync(p, buf);
-          return textResult(`${text}\n(full response body written to ${p}, ${buf.length} bytes)`);
-        }
-        return textResult(text);
+        if (!saveToFile) return textResult(await doppel.networkDetail(reqid, { body, headers, maxBytes }));
+        const full = await doppel.networkBody(reqid);
+        const text = await doppel.networkDetail(reqid, { body: "none", headers });
+        if (!full) return textResult(`${text}\n(no response body available to save)`);
+        const p = resolveCapturePath(saveToFile);
+        const buf = full.base64 ? Buffer.from(full.text, "base64") : Buffer.from(full.text, "utf8");
+        writeFileSync(p, buf);
+        return textResult(`${text}\n(full response body written to ${p}, ${buf.length} bytes)`);
       }
       return textResult(
-        await doppel.networkList({ grep, status, method, resourceType, failedOnly, xhrOnly, includeStatic, sinceLastAction, limit, offset })
+        await doppel.networkList({ grep, status, method, resourceType, failedOnly, xhrOnly, includeStatic, sinceLastAction, urls, limit, offset })
       );
     }
   );

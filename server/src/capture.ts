@@ -8,6 +8,7 @@
 // on demand. Console dedups consecutive repeats and merges uncaught JS errors in.
 
 const MAX_NET = 600; // ring buffer of recent requests
+const MAX_BODY_BYTES = 50_000_000; // cached response bodies, per tab
 const MAX_CONSOLE = 500; // ring buffer of console/log entries
 
 // --- CDP event payload shapes (only the fields we consume) -------------------
@@ -206,19 +207,24 @@ function statusMatches(status: number, filter: string): boolean {
   if (le) return status <= +le[1];
   return String(status) === f;
 }
-function safeRegex(s: string): RegExp | null {
+// Compile a user-supplied filter. Matching is always case-insensitive, so a leading
+// (?i) is accepted and redundant. An invalid pattern is an error, never "no matches".
+export function filterRegex(pattern: string): RegExp {
+  const src = pattern.startsWith("(?i)") ? pattern.slice(4) : pattern;
   try {
-    return new RegExp(s, "i");
-  } catch {
-    return null;
+    return new RegExp(src, "i");
+  } catch (e) {
+    throw new Error(`invalid grep pattern: ${(e as Error).message}`);
   }
 }
 function clip(s: string, max: number): string {
   return s.length > max ? s.slice(0, max) + `\n... <truncated ${s.length - max} more bytes>` : s;
 }
+// The headers HTTP defines to carry credentials. Their values are never printed.
+const CREDENTIAL_HEADERS = new Set(["authorization", "proxy-authorization", "cookie", "set-cookie"]);
 function fmtHeaders(h: Record<string, string>): string {
   return Object.keys(h)
-    .map((k) => `${k}: ${h[k]}`)
+    .map((k) => `${k}: ${CREDENTIAL_HEADERS.has(k.toLowerCase()) ? `<hidden, ${h[k].length} chars>` : h[k]}`)
     .join("; ");
 }
 function renderArg(ro: RemoteObject): string {
@@ -239,6 +245,7 @@ export interface NetFilter {
   xhrOnly?: boolean;
   includeStatic?: boolean;
   sinceLastAction?: boolean;
+  urls?: boolean;
   limit?: number;
   offset?: number;
 }
@@ -406,8 +413,23 @@ export class TabCapture {
     const rec = this.nets.get(requestId);
     if (rec) {
       rec.bodyTried = true;
-      if (body) rec.body = body;
+      if (body) this.keepBody(rec, body);
     }
+  }
+  // Bodies are kept so they survive navigation, up to a total; the oldest go first.
+  private bodyBytes = 0;
+  private keepBody(rec: NetReq, body: { text: string; base64: boolean }): void {
+    rec.body = body;
+    this.bodyBytes += body.text.length;
+    for (const id of this.order) {
+      if (this.bodyBytes <= MAX_BODY_BYTES) break;
+      const r = this.nets.get(id);
+      if (r?.body && r !== rec) this.dropBody(r);
+    }
+  }
+  private dropBody(r: NetReq): void {
+    this.bodyBytes -= r.body?.text.length ?? 0;
+    r.body = undefined;
   }
   reqByReqid(reqid: number): NetReq | undefined {
     const id = this.byReqid.get(reqid);
@@ -422,6 +444,7 @@ export class TabCapture {
       const gone = this.order.shift()!;
       const r = this.nets.get(gone);
       if (r) {
+        this.dropBody(r);
         this.byReqid.delete(r.reqid);
         this.nets.delete(gone);
       }
@@ -441,7 +464,7 @@ export class TabCapture {
   // --- format ---------------------------------------------------------------
 
   networkList(f: NetFilter): string {
-    const re = f.grep ? safeRegex(f.grep) : null;
+    const re = f.grep ? filterRegex(f.grep) : null;
     const rows = this.order
       .map((id) => this.nets.get(id))
       .filter((r): r is NetReq => !!r)
@@ -458,10 +481,7 @@ export class TabCapture {
           if (shortType(r.type) !== rt && r.type.toLowerCase() !== rt) return false;
         }
         if (f.status && (r.status == null || !statusMatches(r.status, f.status))) return false;
-        if (f.grep) {
-          if (re ? !re.test(r.url) : !r.url.toLowerCase().includes(f.grep.toLowerCase())) return false;
-        }
-        return true;
+        return !re || re.test(r.url);
       });
     const total = rows.length;
     if (!total) return "(no matching requests)";
@@ -475,6 +495,7 @@ export class TabCapture {
         ? `showing ${offset + 1}-${shownEnd} of ${total} requests${shownEnd < total ? `, more: offset=${offset + limit}` : ""}\n`
         : "";
     const line = (r: NetReq): string => {
+      if (f.urls) return `[${r.reqid}] ${r.url}`;
       const st = r.failed ? "ERR" : r.status ?? "…";
       const dur = r.endMs != null ? Math.max(0, Math.round(r.endMs - r.startMs)) + "ms" : "…";
       const tag = r.failed || (r.status != null && r.status >= 400) ? "  FAILED" : "";
@@ -483,7 +504,7 @@ export class TabCapture {
     return header + page.map(line).join("\n");
   }
 
-  networkDetail(reqid: number, opts: { includeReqBody?: boolean; maxBytes?: number } = {}): string {
+  networkDetail(reqid: number, opts: { includeReqBody?: boolean; includeRespBody?: boolean; headers?: boolean; maxBytes?: number } = {}): string {
     const r = this.reqByReqid(reqid);
     if (!r) return `no request [${reqid}] in the buffer (run doppel_network to list; it may have aged out)`;
     const max = opts.maxBytes ?? 10000;
@@ -496,9 +517,10 @@ export class TabCapture {
     );
     if (r.remoteIP) out.push(`remote: ${r.remoteIP}${r.protocol ? ` ${r.protocol}` : ""}`);
     if (r.redirects.length) out.push(`redirects: ${r.redirects.map((x) => `${x.status} ${x.url}`).join(" -> ")}`);
-    if (r.reqHeaders) out.push(`req headers: ${fmtHeaders(r.reqHeaders)}`);
+    if (opts.headers && r.reqHeaders) out.push(`req headers: ${fmtHeaders(r.reqHeaders)}`);
     if (opts.includeReqBody && r.postData) out.push(`req body: ${clip(r.postData, max)}`);
-    if (r.respHeaders) out.push(`resp headers: ${fmtHeaders(r.respHeaders)}`);
+    if (opts.headers && r.respHeaders) out.push(`resp headers: ${fmtHeaders(r.respHeaders)}`);
+    if (!opts.includeRespBody) return out.join("\n");
     if (r.body) out.push(`resp body${r.body.base64 ? " (base64)" : ""}: ${clip(r.body.text, max)}`);
     else if (r.bodyTried) out.push("resp body: (unavailable - evicted after navigation, or empty)");
     return out.join("\n");
@@ -506,13 +528,10 @@ export class TabCapture {
 
   consoleList(f: ConsoleFilter): string {
     const threshold = LEVEL_RANK[normLevel(f.level || "warn")] ?? 3;
-    const re = f.grep ? safeRegex(f.grep) : null;
+    const re = f.grep ? filterRegex(f.grep) : null;
     const rows = this.consoles.filter((c) => {
       if (rank(c.level) < threshold) return false;
-      if (f.grep) {
-        if (re ? !re.test(c.text) : !c.text.toLowerCase().includes(f.grep.toLowerCase())) return false;
-      }
-      return true;
+      return !re || re.test(c.text);
     });
     const total = rows.length;
     if (!total) return "(no console messages at this level)";

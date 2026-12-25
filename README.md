@@ -1,88 +1,117 @@
 # Doppel
 
-Fast, stealthy browser automation for AI agents that drives **your real Chrome/Edge
-profile** over the Chrome DevTools Protocol.
+Fast browser automation for AI agents that drives **your real Chrome or Edge profile**
+over the Chrome DevTools Protocol (CDP).
 
-It bridges the gap between the two existing options:
+|                          | Chrome DevTools MCP | Browser MCP | **Doppel** |
+| ------------------------ | ------------------- | ----------- | ---------- |
+| Full CDP (net/console)   | yes                 | no          | **yes**    |
+| Your real profile        | separate by default | yes         | **yes**    |
 
-|                        | Chrome DevTools MCP | Browser MCP        | **Doppel**                 |
-| ---------------------- | ------------------- | ------------------ | -------------------------- |
-| Full CDP (net/console) | yes                 | no                 | **yes**                    |
-| Your real profile      | no (throwaway)      | yes                | **yes**                    |
-| Stealth                | poor (webdriver=on) | good               | **good (you *are* you)**   |
-| Speed                  | fast                | slow (screenshots) | **fast (native + AX tree)**|
+A Chrome extension uses the `chrome.debugger` API to speak CDP **from inside your
+already-running browser**: your logins, your cookies, no launch flags, no
+`--remote-debugging-port` (which Chrome blocks on the default profile).
 
-The trick: a Chrome extension uses the `chrome.debugger` API to speak full CDP
-**from inside your already-running browser**. No `--remote-debugging-port` (Chrome
-136 blocks that on the default profile), no automation launch flags, so
-`navigator.webdriver` stays `false` and you look like the human you are.
+## Install
+
+1. Add the MCP server (Claude Code shown; any MCP client works):
+
+   ```
+   claude mcp add doppel -- npx -y doppel-mcp
+   ```
+
+2. Install the extension: [Chrome Web Store](https://chromewebstore.google.com/detail/doppel/igdhjegjecnkipnpdccnhegbogodkjgl),
+   or load the `extension/` folder unpacked (`chrome://extensions`, Developer mode,
+   **Load unpacked**). Chrome or Edge 125+.
+
+There is no pairing step. The extension connects the first time your agent uses a tool.
 
 ## Architecture
 
 ```
-Claude Code ──MCP (stdio)──► server (Node/TS) ──WS(localhost, token-auth)──► extension (MV3)
-                                                                                  │ chrome.debugger → CDP
-                                                                                  ▼
-                                                                  your real Chrome/Edge tab
+MCP client ──stdio──► mcp.ts ──► bridge.ts ──ws──► daemon.ts ──ws──► extension ──chrome.debugger──► your tabs
+ (one per agent session)                      (one, port 9333)     (thin CDP pipe)
 ```
 
-- `server/` — the brain: bridge (reliability + auth), automation primitives, MCP server.
-- `extension/` — a thin, dumb CDP pipe. No logic lives here on purpose.
-- `docs/SECURITY.md` — threat model and the auth design.
+- **`server/src/`** holds all the logic.
+  - `mcp.ts` registers the tools. `tools.ts` manages tabs. `session.ts` drives one tab.
+  - `dom.ts` finds clickable elements the accessibility tree does not know about.
+  - `capture.ts` buffers network and console activity.
+  - `bridge.ts` / `daemon.ts` let several agent sessions share the one browser.
+- **`extension/`** relays an allowlist of CDP methods and manages tabs and tab groups.
+- **`docs/SECURITY.md`** describes the trust boundaries and controls.
 
-## Speed model
+## How it works
 
-- **Perceive** with the accessibility tree (`Accessibility.getFullAXTree`), not
-  screenshots. Structured, tiny, instant.
-- **Act** with trusted native events: `Input.dispatchMouseEvent` for clicks,
-  `Input.dispatchKeyEvent` (with the `text` field) for typing — which drives React /
-  controlled inputs correctly, no `.value` hacks.
-- **Stable refs**: a snapshot hands back `[ref]` numbers; acting is a direct CDP call.
-- We never call `Runtime.enable`, so the classic CDP-detection leak never fires.
+**Reading a page.** A snapshot is the browser's accessibility tree, printed as indented
+text, with a `[ref]` on everything that can be acted on. Frames, including cross-site
+ones, are part of the same tree. Elements that respond to clicks but have no accessible
+role are found through `DOMSnapshot` and shown as `clickable`. A ref belongs to its
+element until the page navigates, and its number is never reused.
 
-## Setup
+**Acting.** Before a click, Doppel checks that the element is visible, has stopped moving,
+is enabled, and that the pixel it will click belongs to it: the element, its contents, its
+`<label>`, or the content it is stretched over. Then it sends trusted native input. If
+something covers the element, the error names it.
 
-### 1. Install server deps
+**Waiting.** Navigation, page data, new tabs and dialogs are followed through browser
+events. The post-action snapshot waits for the new page to be ready.
 
-```powershell
+**Staying out of the way.** Tabs open in the background, in a purple tab group named for
+the task, and never take focus. `Runtime.enable` is never called unless you ask for the
+page's own console output.
+
+## Tools
+
+| Tool | |
+| --- | --- |
+| `doppel_navigate` | Go to a URL, back, forward, reload |
+| `doppel_snapshot` | Read the page. Narrow it with `interactive`, `grep`, `within`, `offset`/`limit` |
+| `doppel_click` `doppel_hover` | Act on a ref. Also picks `<select>` options and follows new tabs |
+| `doppel_type` | Type into a field; `replace` overwrites |
+| `doppel_press_key` | A key or chord, e.g. `Enter`, `Shift+Tab`, `Control+a` |
+| `doppel_batch` | Several actions in one call |
+| `doppel_scroll` | Scroll the page or bring a ref into view, for lazy-loaded content |
+| `doppel_upload` | Set files on a file input without the OS dialog |
+| `doppel_dialog` | Answer an alert, confirm or prompt |
+| `doppel_wait_for` | Wait for text, or a fixed time |
+| `doppel_screenshot` | See the pixels |
+| `doppel_network` `doppel_console` | Requests, response bodies, errors and logs |
+| `doppel_new_tab` `doppel_list_tabs` `doppel_select_tab` `doppel_close_tab` `doppel_cleanup_tabs` `doppel_set_group` | Tabs and tab groups |
+| `doppel_status` | Is the extension connected? |
+
+## Limits
+
+- Chrome shows a "started debugging this browser" bar while Doppel is attached.
+- `chrome://` pages, the extension store and other extensions' pages can't be driven. If an
+  ad blocker replaces a page with its own, Doppel says so and the tab stays usable.
+- Content drawn on a `<canvas>` has no elements to read; use a screenshot.
+- `doppel_network` covers the page and its same-site frames, not cross-site iframes.
+
+## Develop
+
+```
 cd server
 npm install
+npm run typecheck
+npm test                 # regression suite, 30s to 2min depending on free memory
+npm test -- iframe       # only the cases whose name contains "iframe"
+npm run build
 ```
 
-### 2. Load the extension (Chrome **or** Edge)
+`npm test` starts its own throwaway Chrome with the extension loaded, on its own ports. It
+does not touch your browser. Each case is a small page that reproduces a bug found on a
+real site. `HEADFUL=1` shows the window; `CHROME_PATH` picks another browser.
 
-1. Go to `chrome://extensions` (or `edge://extensions`).
-2. Toggle **Developer mode** on.
-3. **Load unpacked** → select the `extension/` folder.
+`npm run smoke`, `verify` and `latency` run against your **real** browser instead.
+`DOPPEL_DEBUG=1` traces every CDP call.
 
-### 3. Pair the extension (one time, required)
+To run your MCP client from source:
 
-The bridge is token-authenticated. Start any server entrypoint (e.g. `npm run latency`);
-it prints an **auth token** (also stored at `~/.doppel/token`). Then open the
-extension's options (`chrome://extensions` → Doppel Bridge → **Details** → **Extension
-options**), paste the token, and **Save**. The extension reconnects automatically.
-
-### 4. Prove it works
-
-```powershell
-cd server
-npm run latency   # per-call timings + navigator.webdriver stealth check
-npm run verify    # types into a TodoMVC SPA and confirms onChange fired
+```
+claude mcp add doppel -- npx tsx <path-to-repo>/server/src/mcp.ts
 ```
 
-## Use it as an MCP server (Claude Code)
+## License
 
-```powershell
-claude mcp add doppel -- npx tsx C:\Users\rudra\OneDrive\Desktop\PProjects\doppel\server\src\mcp.ts
-```
-
-Tools: `doppel_status`, `doppel_navigate`, `doppel_snapshot`, `doppel_click`,
-`doppel_type`, `doppel_press_key`.
-
-## Known limits (by design, for now)
-
-- The `chrome.debugger` banner (cosmetic, user-only).
-- Can't attach while DevTools is open on the same tab.
-- Can't drive `chrome://` / extension-store pages.
-- Slice scope: navigate / snapshot / click / type / press-key. Network + console taps,
-  multi-tab, and further stealth hardening come next.
+MIT
