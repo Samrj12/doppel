@@ -61,7 +61,9 @@ export class DomIndex {
   private at = new Map<number, number>(); // backendNodeId -> index
   readonly ids: number[] = [];
 
-  constructor(private snap: DomSnapshot) {
+  // `scale`: how many snapshot pixels make one CSS pixel. Chrome measures snapshots in screen
+  // pixels, so on a scaled display (125% is common on Windows) they are not the same.
+  constructor(private snap: DomSnapshot, scale = 1) {
     const S = snap.strings;
     const base: number[] = [];
     let n = 0;
@@ -88,7 +90,7 @@ export class DomIndex {
       }
       for (const i of N.isClickable?.index ?? []) this.listens.add(b + i);
       d.layout.nodeIndex.forEach((node, k) => {
-        this.box[b + node] = d.layout.bounds[k] as Rect;
+        this.box[b + node] = d.layout.bounds[k].map((v) => v / scale) as Rect;
         const [cursor, visibility, pointerEvents, position, contentVisibility] = d.layout.styles[k] ?? [];
         this.cursor[b + node] = S[cursor];
         this.skipsContent[b + node] = S[contentVisibility] === "hidden";
@@ -109,6 +111,17 @@ export class DomIndex {
     const a = this.attrs[i];
     for (let k = 0; k + 1 < a.length; k += 2) if (this.snap.strings[a[k]] === name) return true;
     return false;
+  }
+
+  /** Nodes of the page itself (not its iframes) drawn between two heights of the page. */
+  drawnBetween(top: number, bottom: number): Set<number> {
+    const out = new Set<number>();
+    const n = this.snap.documents[0]?.nodes.nodeType.length ?? 0;
+    for (let i = 0; i < n; i++) {
+      const b = this.box[i];
+      if (b && b[2] >= 1 && b[3] >= 1 && b[1] < bottom && b[1] + b[3] > top) out.add(this.ids[i]);
+    }
+    return out;
   }
 
   private hasBox(i: number): boolean {

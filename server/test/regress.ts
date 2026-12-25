@@ -28,6 +28,7 @@ interface Ctx {
   route(path: string, r: Route): void;
   ref(snap: string, text: string): number;
   got(): Promise<string>;
+  eval(js: string): Promise<unknown>; // what the page itself says, to check against
   click(snap: string, text: string): Promise<string>;
 }
 type Case = [name: string, run: (c: Ctx) => Promise<void>];
@@ -382,12 +383,12 @@ const CASES: Case[] = [
     check(!text.includes("FREE delivery") && !text.includes("Monday"), `redrawn text reported: ${text}`);
     check(new RegExp(`^~ button "Proceed" \\[\\d+\\] \\(was \\[${old}\\]\\)`, "m").test(text), `new ref not given: ${text}`);
     check(/^- region "Slides" and \d+ inside$/m.test(text) && !text.includes("Paris"), text);
-    check(/^~ textbox "Qty" \[\d+\] value="2"/m.test(text) && !/StaticText "2"/.test(text), text);
+    check(/^~ textbox "Qty" \[\d+\] value="2"/m.test(text) && !/^\+ +"2"$/m.test(text), text);
   }],
   ["long text is cut in a whole-page look, whole when asked for", async (c) => {
     const long = "Lorem ipsum dolor ".repeat(60) + "THE END";
     const s = await c.open(`<section aria-label=Story><p>${long}</p></section><button>Short</button><button aria-label="Buy ${"x".repeat(300)}">b</button>`);
-    check(!s.includes("THE END") && /StaticText "Lorem ipsum[^"]*…" \(\+\d+ chars\)/.test(s), s.slice(0, 500));
+    check(!s.includes("THE END") && /^ *"Lorem ipsum[^"]*…" \(\+\d+ chars\)/m.test(s), s.slice(0, 500));
     check((await c.d.snapshot({ grep: "Lorem" })).includes("THE END"), "grep must print it all");
     check((await c.d.snapshot({ within: "Story" })).includes("THE END"), "within must print it all");
   }],
@@ -414,17 +415,35 @@ const CASES: Case[] = [
     check(Date.now() - t0 < 700, `took ${Date.now() - t0}ms`);
     eq(await c.got(), "GOT sent");
   }],
-  ["first look at a long page is an outline; the rest is one call away", async (c) => {
-    const body = Array.from({ length: 80 }, (_, i) => `<section aria-label="Part ${i}"><h3>Heading ${i}</h3><p>Paragraph text number ${i} that goes on for a while to take up room on the page</p><p>And a second one, ${i}</p><button>Act ${i}</button></section>`).join("");
-    await c.open(`${body}<button onclick="this.previousSibling.querySelector('p').textContent='Changed words'">Edit</button>`);
+  ["first look at a long page: the screen in full, then headings and controls", async (c) => {
+    const body = Array.from({ length: 150 }, (_, i) => `<section aria-label="Part ${i}"><h3>Heading ${i}</h3><p>Paragraph text number ${i} that goes on for a while to take up room on the page</p><p>And a second one, ${i}</p><button>Act ${i}</button></section>`).join("");
+    await c.open(`<button onclick="document.querySelector('p+section p').textContent='Changed words'">Edit</button><p></p>${body}`);
     await c.d.reload();
     const { text } = await c.d.look();
     const whole = await c.d.snapshot();
-    check(text.length < whole.length * 0.6 && text.includes("Heading 40") && /button "Act 40" \[\d+\]/.test(text) && !text.includes("Paragraph text number 40"), `${text.length} of ${whole.length}`);
-    check(/outline/i.test(text) && whole.includes("Paragraph text number 40"), "must say it is an outline");
+    check(text.length < 7500 && text.length < whole.length / 2, `${text.length} of ${whole.length}`);
+    check(text.includes("Paragraph text number 1 ") && /button "Act 1" \[\d+\]/.test(text), `what is on screen must be there: ${text.slice(0, 700)}`);
+    check(text.includes("Heading 60") && !text.includes("Paragraph text number 60"), "headings further down, without their text");
+    check(/^long page: .*Left out: \d+ controls?, \d+ lines? of text/m.test(text), text.slice(0, 300));
+    check((await c.d.snapshot({ grep: "Act 149" })).includes('"Act 149" ['), "what was left out must be one call away");
     await c.d.click(c.ref(text, '"Edit"'));
     const after = await c.d.look();
     check(after.changesOnly && after.text.includes("Changed words") && !after.text.includes("Heading 40"), after.text.slice(0, 400));
+  }],
+  ["first look: everything on screen is there, down to the bottom edge", async (c) => {
+    const rows = Array.from({ length: 400 }, (_, i) => `<div style="height:40px"><button>Row ${i}</button> words about row ${i} to fill the line</div>`).join("");
+    await c.open(`${rows}<div style="position:fixed;bottom:0;left:0"><button>Dismiss cookies</button></div>`);
+    await c.d.reload();
+    const { text } = await c.d.look();
+    const last = Number(await c.eval("[...document.querySelectorAll('button')].filter(b=>b.textContent.startsWith('Row')&&b.getBoundingClientRect().bottom<=innerHeight).length")) - 1;
+    check(last > 5 && text.includes(`"words about row ${last} to fill the line"`), `row ${last} is on screen but missing: ${text.slice(-500)}`);
+    check(text.includes('"Dismiss cookies"'), "the bar at the bottom of the screen is missing");
+  }],
+  ["plain text prints compactly and is still found as StaticText", async (c) => {
+    const s = await c.open(`<p><span>USD</span> <b>189</b> <i>per night</i></p><button>Go</button>`);
+    check(/"USD" "189" "per night"$/m.test(s) && !s.includes("StaticText"), s);
+    check((await c.d.snapshot({ grep: 'StaticText "189"' })).includes('"189"'), "grep by role");
+    check((await c.d.snapshot({ grep: '^"189"$' })).includes('"189"'), "grep by the printed form");
   }],
   ["changes: a new page or a mostly new page is sent whole", async (c) => {
     const s = await c.open(`<button onclick="document.querySelector('main').innerHTML='<h1>Second</h1>'+'<p>Different text entirely here</p>'.repeat(30)">Swap</button><main>${"<p>First version of the text</p>".repeat(30)}</main>`);
@@ -589,6 +608,10 @@ async function runShard(shard: number, filter: string): Promise<void> {
         return Number(l.match(/\[(\d+)\]/)![1]);
       },
       got: async () => (await d.snapshot({ grep: "GOT" })).match(/GOT [^"]*/)?.[0] ?? "",
+      async eval(js) {
+        const out = await rig.evaluate((await d.listTabs()).find((t) => t.active)!.url!, js);
+        return out;
+      },
       async click(snap, text) {
         await d.click(c.ref(snap, text));
         return c.got();

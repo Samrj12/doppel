@@ -108,7 +108,7 @@ async function main() {
   const { token, generated } = getTokenInfo();
   const bridge = new Bridge(PORT, token);
   const doppel = new Doppel(bridge);
-  const server = new McpServer({ name: "doppel", version: "0.10.3" });
+  const server = new McpServer({ name: "doppel", version: "0.10.4" });
 
   // Warn if the connected extension's version drifts from this server's (the two
   // share a wire protocol). Keep EXTENSION_VERSION in lockstep with the manifest.
@@ -178,7 +178,7 @@ async function main() {
     "doppel_snapshot",
     {
       description:
-        "Capture a structured accessibility snapshot of the current page. Elements are tagged with a [ref] for doppel_click/doppel_type; a [ref] stays with its element until the page navigates and is never reused. Includes iframes, and elements that are clickable without an accessible role (shown as `clickable`). Waits for an in-flight navigation and the page's data loads first. An open modal is always announced at the top with its controls. Fast: no screenshot. A whole-page snapshot cuts long text and long option lists; grep or within prints them in full. After an action you already get what changed, so take a new snapshot only when you need the rest of the page. On dense pages (search results, shopping) use interactive:true and/or grep to cut noise, and offset to page through results.",
+        "Capture a structured accessibility snapshot of the current page: one line per element, plain text in quotes. Elements are tagged with a [ref] for doppel_click/doppel_type; a [ref] stays with its element until the page navigates and is never reused. Includes iframes, and elements that are clickable without an accessible role (shown as `clickable`). Waits for an in-flight navigation and the page's data loads first. An open modal is always announced at the top with its controls. Fast: no screenshot. A whole-page snapshot cuts long text and long option lists; grep or within prints them in full. After an action you already get what changed, so take a new snapshot only when you need the rest of the page. On dense pages (search results, shopping) use interactive:true and/or grep to cut noise, and offset to page through results.",
       inputSchema: {
         interactive: z
           .boolean()

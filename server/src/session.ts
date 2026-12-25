@@ -93,7 +93,9 @@ const GROUPING = new Set([
 const TEXT_ROLES = new Set(["StaticText", "text", "LineBreak", "caption"]);
 const DEFAULT_SNAPSHOT_LIMIT = 500;
 const MAX_QUERY = 60; // longest link query string printed without urls:true
-const OUTLINE_OVER = 8000;     // chars; the first look at a page longer than this is an outline
+const SHOT_WIDTH = 1456;       // px, widest screenshot of the visible page
+const LONG_PAGE = 7000;        // chars; a page shorter than this is shown whole at first look
+const FIRST_LOOK = 6000;       // chars to show of a longer one. Less would mean asking again, which costs more
 const ALWAYS_SHOWN = new Set(["alert", "status", "log", "alertdialog", "dialog"]);
 const MAX_TEXT = 160;         // longest text printed in a whole-page look
 const MAX_TEXT_CHANGED = 600; // and in a report of changes, where it is what the caller came for
@@ -158,6 +160,7 @@ interface Viewport {
   h: number;
   sx: number;
   sy: number;
+  dpr: number; // screen pixels per CSS pixel
 }
 
 // Minimal shape of a CDP DOM.Node, for walking a target's subtree (ids + kids +
@@ -308,7 +311,7 @@ export interface SnapshotOpts {
   withinNode?: NodeRef;
   since?: SeenPage; // report only what differs from this, when that is shorter
   onSeen?: (page: SeenPage, changesOnly: boolean) => void; // the page as it is now
-  outline?: boolean; // when the page is long, leave out its plain text
+  onScreen?: Set<string> | null; // a first look: when the page is long, these come first (null: unknown)
   withinRole?: string;
   urls?: boolean;
 }
@@ -436,6 +439,7 @@ export function buildSnapshotTree(
     const indent = "  ".repeat(it.depth);
     if (it.note) return indent + it.note;
     const cut = it.name.length > maxText;
+    if (it.role === "StaticText" && it.ref == null) return `${indent}${JSON.stringify(cut ? it.name.slice(0, maxText).trimEnd() + "…" : it.name)}${cut ? ` (+${it.name.length - maxText} chars)` : ""}`;
     const nm = !it.name ? "" : cut ? ` ${JSON.stringify(it.name.slice(0, maxText).trimEnd() + "…")} (+${it.name.length - maxText} chars)` : ` ${JSON.stringify(it.name)}`;
     const rf = it.ref != null ? ` [${it.ref}]` : "";
     const vl = it.value ? ` value=${JSON.stringify(it.value)}` : "";
@@ -453,6 +457,7 @@ export function buildSnapshotTree(
     const q = it.name ? ` ${JSON.stringify(it.name)}` : "";
     return `${it.role}${q} ${it.name} ${it.value}${it.flags}`;
   };
+  const found = (re: RegExp, it: RenderItem): boolean => re.test(hay(it)) || (it.role === "StaticText" && re.test(JSON.stringify(it.name)));
 
   // An open modal blocks everything behind it, so it is announced on EVERY
   // snapshot, whatever within/grep/offset would otherwise hide, with its controls.
@@ -483,7 +488,7 @@ export function buildSnapshotTree(
   let outlined = "";
   if (opts.grep) {
     const re = filterRegex(opts.grep);
-    const matches = (it: RenderItem) => re.test(hay(it));
+    const matches = (it: RenderItem) => found(re, it);
     const include = new Array(items.length).fill(false);
     const stack: number[] = [];
     for (let i = 0; i < items.length; i++) {
@@ -498,16 +503,15 @@ export function buildSnapshotTree(
   }
 
   if (!narrowed) kept = foldOptions(kept);
-  if (opts.outline) {
-    const size = kept.reduce((n, it) => n + render(it).length + 1, 0);
+  if (opts.onScreen !== undefined) {
+    const f = firstLook(kept, opts.onScreen, render);
     printedUrl.clear();
-    if (size > OUTLINE_OVER) {
-      const lean = kept.filter((it) => it.ref != null || it.note || it.role === "heading" || GROUPING.has(it.role) || ALWAYS_SHOWN.has(it.role));
-      const left = kept.length - lean.length;
-      kept = lean;
-      if (left) outlined = `outline: controls, headings and regions. ${left} lines of text left out; doppel_snapshot with grep or within shows them.\n`;
+    if (f) {
+      kept = f.items;
+      outlined = f.note;
     }
   }
+  if (!narrowed) kept = joinText(kept);
   const total = kept.length;
   if (total === 0) {
     return banner + (opts.grep ? `(no elements match grep ${JSON.stringify(opts.grep)})` : "(no actionable elements found)");
@@ -559,7 +563,7 @@ export class SeenPage {
     const flags = it.flags.split(" ").filter((f) => f && f !== "focused");
     return {
       look: JSON.stringify([it.role, it.name, it.value, flags, it.url]),
-      label: `${it.role}${it.name ? ` ${JSON.stringify(it.name)}` : ""}${it.ref != null ? ` [${it.ref}]` : ""}`,
+      label: `${it.role === "StaticText" && it.ref == null ? "" : it.role + (it.name ? " " : "")}${it.name ? JSON.stringify(it.name) : ""}${it.ref != null ? ` [${it.ref}]` : ""}`,
       focused: it.flags.split(" ").includes("focused"),
     };
   }
@@ -584,6 +588,58 @@ function foldOptions(items: RenderItem[], only?: Set<RenderItem>): RenderItem[] 
     out.push({ ...run[3], key: "", ref: undefined, note: `(${middle.length - chosen.length} more options; doppel_snapshot grep finds one)` });
     out.push(run[run.length - 1]);
     i = end;
+  }
+  return out;
+}
+
+// What to show of a long page nobody has seen yet. Everything on screen, as a person would
+// see it; then the headings of the rest, then its controls, until there is enough. Null when
+// the page is short enough to show whole.
+function firstLook(items: RenderItem[], onScreen: Set<string> | null, render: (it: RenderItem) => string): { items: RenderItem[]; note: string } | null {
+  const cost = items.map((it) => render(it).length + 1);
+  if (cost.reduce((a, b) => a + b, 0) <= LONG_PAGE) return null;
+  const above: number[][] = []; // the lines each one sits under
+  const path: number[] = [];
+  items.forEach((it, i) => {
+    path.length = Math.min(path.length, it.depth);
+    above[i] = path.filter((p) => p != null);
+    path[it.depth] = i;
+  });
+  const keep = new Set<number>();
+  let spent = 0;
+  const take = (want: (it: RenderItem) => boolean): void => {
+    items.forEach((it, i) => {
+      if (keep.has(i) || !want(it)) return;
+      const add = [...above[i], i].filter((x) => !keep.has(x));
+      const c = add.reduce((n, x) => n + cost[x], 0);
+      if (spent + c > FIRST_LOOK) return;
+      add.forEach((x) => keep.add(x));
+      spent += c;
+    });
+  };
+  take((it) => ALWAYS_SHOWN.has(it.role) || (!!onScreen?.has(it.key.split("#")[0]) && !GROUPING.has(it.role)));
+  take((it) => it.role === "heading");
+  take((it) => it.ref != null || !!it.note);
+  const out = items.filter((_, i) => !keep.has(i));
+  const count = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
+  const lines = out.filter((it) => it.ref == null && !GROUPING.has(it.role)).length;
+  return {
+    items: items.filter((_, i) => keep.has(i)),
+    note: `long page: what is on screen, then headings and controls further down. Left out: ${count(out.filter((it) => it.ref != null).length, "control")}, ${count(lines, "line")} of text; doppel_snapshot with grep or within shows them.\n`,
+  };
+}
+
+// Short pieces of text side by side ("USD" "189" "per night") share a line.
+function joinText(items: RenderItem[]): RenderItem[] {
+  const short = (it: RenderItem): boolean => it.role === "StaticText" && it.ref == null && !it.note && it.name.length <= 40;
+  const out: RenderItem[] = [];
+  for (let i = 0; i < items.length; ) {
+    let end = i;
+    let len = 0;
+    while (end < items.length && short(items[end]) && items[end].depth === items[i].depth && len + items[end].name.length <= 120) len += items[end++].name.length + 3;
+    if (end - i > 1) out.push({ ...items[i], note: items.slice(i, end).map((it) => JSON.stringify(it.name)).join(" ") });
+    else out.push(items[i]);
+    i = Math.max(end, i + 1);
   }
   return out;
 }
@@ -689,6 +745,9 @@ function dedupText(items: RenderItem[]): RenderItem[] {
   }
   return items.filter((_, i) => !drop[i]);
 }
+
+// DOM.scrollIntoViewIfNeeded takes its rect in screen pixels, unlike everything around it.
+const screenRect = (r: { x: number; y: number; width: number; height: number }, dpr: number) => ({ x: r.x * dpr, y: r.y * dpr, width: r.width * dpr, height: r.height * dpr });
 
 // Copies of the files under a new folder, keeping their names (the page sees only names).
 // They stay until this server exits, since the page may read them at any later point.
@@ -1281,7 +1340,7 @@ export class TabSession {
       };
       const tree = buildSnapshotTree(
         page.nodes,
-        { interactive: opts.interactive, grep: opts.grep, offset: opts.offset, limit: opts.limit, withinNode, withinRole, urls: opts.urls, ...(whole ? { since, onSeen, outline: opts.changes } : {}) },
+        { interactive: opts.interactive, grep: opts.grep, offset: opts.offset, limit: opts.limit, withinNode, withinRole, urls: opts.urls, ...(whole ? { since, onSeen, ...(opts.changes ? { onScreen: await this.drawnOnScreen() } : {}) } : {}) },
         (n) => this.refOf(n)
       );
       if (this.shadow) setTimeout(() => void this.shadow?.run(), 0); // after this result is on its way
@@ -1323,8 +1382,11 @@ export class TabSession {
   }
 
   private async domIndex(sid: string | undefined, capMs: number): Promise<DomIndex | null> {
-    const snap = await this.cdp<DomSnapshot>("DOMSnapshot.captureSnapshot", { computedStyles: SNAPSHOT_STYLES }, capMs, sid).catch(() => null);
-    return snap && new DomIndex(snap);
+    const [snap, m] = await Promise.all([
+      this.cdp<DomSnapshot>("DOMSnapshot.captureSnapshot", { computedStyles: SNAPSHOT_STYLES }, capMs, sid).catch(() => null),
+      this.cdp<{ layoutViewport: { clientWidth: number }; cssLayoutViewport: { clientWidth: number } }>("Page.getLayoutMetrics", {}, capMs, sid).catch(() => null),
+    ]);
+    return snap && new DomIndex(snap, m && m.cssLayoutViewport.clientWidth > 0 ? m.layoutViewport.clientWidth / m.cssLayoutViewport.clientWidth : 1);
   }
 
   // The whole page as one accessibility tree: every visible frame grafted under its
@@ -1429,7 +1491,17 @@ export class TabSession {
       );
     };
     await graft(tree?.frameTree.childFrames ?? [], nodes.slice());
+    if (sid === undefined) this.pageDom = dom;
     return { nodes, dom, owner };
+  }
+
+  private pageDom: DomIndex | null = null; // the page's own DOM at the last readPage
+
+  // Keys of what the page is showing right now.
+  private async drawnOnScreen(): Promise<Set<string> | null> {
+    const vp = await this.viewportMetrics().catch(() => null);
+    if (!vp || !this.pageDom) return null;
+    return new Set([...this.pageDom.drawnBetween(vp.sy, vp.sy + vp.h)].map((id) => nodeKey({ id })));
   }
 
   private refOf(n: AXNode): number {
@@ -1702,7 +1774,7 @@ export class TabSession {
   private async centre(n: NodeRef, quad: number[], vp: Viewport): Promise<void> {
     const b = quadBounds(quad);
     const h = b.maxY - b.minY;
-    const rect = { x: 0, y: (h - vp.h) / 2, width: Math.max(1, b.maxX - b.minX), height: vp.h };
+    const rect = screenRect({ x: 0, y: (h - vp.h) / 2, width: Math.max(1, b.maxX - b.minX), height: vp.h }, vp.dpr);
     await this.cdp("DOM.scrollIntoViewIfNeeded", { backendNodeId: n.id, rect }, 5000, n.sid).catch(() => undefined);
   }
 
@@ -1774,13 +1846,13 @@ export class TabSession {
   // its scroll offset (to convert viewport points into the document space that
   // DOM.getNodeForLocation hit-tests in).
   private async viewportMetrics(sid?: string): Promise<Viewport> {
-    const { cssLayoutViewport: lv } = await this.cdp<{ cssLayoutViewport: { clientWidth: number; clientHeight: number; pageX: number; pageY: number } }>(
+    const { cssLayoutViewport: lv, layoutViewport: real } = await this.cdp<{ cssLayoutViewport: { clientWidth: number; clientHeight: number; pageX: number; pageY: number }; layoutViewport: { clientWidth: number } }>(
       "Page.getLayoutMetrics",
       {},
       5000,
       sid
     );
-    return { w: lv.clientWidth, h: lv.clientHeight, sx: lv.pageX, sy: lv.pageY };
+    return { w: lv.clientWidth, h: lv.clientHeight, sx: lv.pageX, sy: lv.pageY, dpr: lv.clientWidth > 0 ? real.clientWidth / lv.clientWidth : 1 };
   }
 
   // Every node a click may land on and still count as hitting the target: the full
@@ -2059,11 +2131,12 @@ export class TabSession {
     this.assertNoDialog();
     this.capture.bumpAction();
     const read = () =>
-      this.cdp<{ cssLayoutViewport: { clientHeight: number; pageX: number; pageY: number }; cssContentSize: { height: number } }>("Page.getLayoutMetrics", {}, 5000);
+      this.cdp<{ cssLayoutViewport: { clientWidth: number; clientHeight: number; pageX: number; pageY: number }; layoutViewport: { clientWidth: number }; cssContentSize: { height: number } }>("Page.getLayoutMetrics", {}, 5000);
     const [m, doc] = await Promise.all([read(), this.cdp<{ root: CdpNode }>("DOM.getDocument", { depth: 1 }, 5000)]);
     const html = doc.root.children?.find((n) => n.nodeType === 1)?.backendNodeId;
     if (html == null) throw new Error("this page has no document to scroll");
     const view = m.cssLayoutViewport.clientHeight;
+    const dpr = m.layoutViewport.clientWidth / m.cssLayoutViewport.clientWidth || 1;
     const last = Math.max(0, m.cssContentSize.height - view);
     const from = m.cssLayoutViewport.pageY;
     const want = to === "top" ? 0 : to === "bottom" ? last : from + (to === "down" ? 1 : -1) * pages * view;
@@ -2071,7 +2144,7 @@ export class TabSession {
     if (y !== from) {
       // The rect is relative to <html>'s border box, which a page may offset by a margin.
       const top = (await this.boxTop(html)) + from;
-      await this.cdp("DOM.scrollIntoViewIfNeeded", { backendNodeId: html, rect: { x: m.cssLayoutViewport.pageX, y: y - top, width: 1, height: view } }, 5000);
+      await this.cdp("DOM.scrollIntoViewIfNeeded", { backendNodeId: html, rect: screenRect({ x: m.cssLayoutViewport.pageX, y: y - top, width: 1, height: view }, dpr) }, 5000);
     }
     const now = await read();
     return { y: now.cssLayoutViewport.pageY, height: now.cssContentSize.height, viewport: view };
@@ -2200,6 +2273,13 @@ export class TabSession {
     const params: Record<string, unknown> = { format, captureBeyondViewport: !!opts.fullPage };
     if ((format === "jpeg" || format === "webp") && opts.quality != null) {
       params.quality = Math.max(0, Math.min(100, Math.round(opts.quality)));
+    }
+    if (!opts.fullPage) {
+      // A picture's cost to the caller grows with its pixels; past this width it reads no better.
+      const m = await this.cdp<{ cssLayoutViewport: { pageX: number; pageY: number; clientWidth: number; clientHeight: number }; layoutViewport: { clientWidth: number } }>("Page.getLayoutMetrics", {}, 5000).catch(() => null);
+      const v = m?.cssLayoutViewport;
+      const real = m?.layoutViewport.clientWidth ?? 0; // in device pixels
+      if (v && real > SHOT_WIDTH) params.clip = { x: v.pageX, y: v.pageY, width: v.clientWidth, height: v.clientHeight, scale: SHOT_WIDTH / real };
     }
     let r: { data: string };
     try {

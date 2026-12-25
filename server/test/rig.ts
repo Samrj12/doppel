@@ -4,6 +4,7 @@
 //
 //   CHROME_PATH   browser binary (default: installed Chrome)
 //   HEADFUL=1     show the window (default: new headless)
+//   RIG_SCALE     display scaling, e.g. 1.25 as on many Windows laptops (default: 1)
 
 import { spawn, ChildProcess } from "node:child_process";
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -54,6 +55,7 @@ class Pipe {
 
 export interface Rig {
   dir: string; // scratch folder, deleted on close
+  evaluate(url: string, js: string): Promise<unknown>; // in the page at this url, through the test pipe
   restartExtension(): Promise<void>;
   close(): Promise<void>;
 }
@@ -81,6 +83,7 @@ export async function launch(extraExtensions: string[] = []): Promise<Rig> {
       "--site-per-process",
       "--host-resolver-rules=MAP *.test 127.0.0.1",
       "--window-size=1280,900",
+      ...(process.env.RIG_SCALE ? [`--force-device-scale-factor=${process.env.RIG_SCALE}`] : []),
       ...(process.env.HEADFUL ? ["--window-position=-3000,0"] : []),
       "about:blank",
     ],
@@ -92,6 +95,13 @@ export async function launch(extraExtensions: string[] = []): Promise<Rig> {
   for (const p of [ext, ...extraExtensions]) await load(p);
   return {
     dir,
+    async evaluate(url, js) {
+      const { targetInfos } = await pipe.send("Target.getTargets");
+      const { sessionId } = await pipe.send("Target.attachToTarget", { targetId: targetInfos.find((x: { url: string }) => x.url === url).targetId, flatten: true });
+      const r = await pipe.send("Runtime.evaluate", { expression: js, returnByValue: true }, sessionId);
+      await pipe.send("Target.detachFromTarget", { sessionId });
+      return r.result.value;
+    },
     restartExtension: () => load(ext), // loading it again replaces the running one
     async close() {
       daemon.kill();

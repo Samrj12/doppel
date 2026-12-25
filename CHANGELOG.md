@@ -3,6 +3,12 @@
 Doppel = the `doppel-mcp` server (npm) + the Doppel browser extension (Chrome Web Store).
 Ship the two together; they share a wire protocol and a version number.
 
+## 0.10.4
+- The first look at a long page is what is on screen, then the headings and controls further
+  down. Plain text prints without its role name. Screenshots are at most 1456 pixels wide.
+- Fixed on scaled displays (125% and so on): sizes and positions were compared in different
+  units when working out what covers a target, and scrolling to the bottom stopped short.
+
 ## 0.10.3
 - Enter, Tab or an arrow key pressed right after typing waits for the page to react, so Enter
   picks the suggestion instead of sending the form early.

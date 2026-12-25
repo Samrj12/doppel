@@ -103,7 +103,8 @@ npm run build
 
 `npm test` starts its own throwaway Chrome with the extension loaded, on its own ports. It
 does not touch your browser. Each case is a small page that reproduces a bug found on a
-real site. `HEADFUL=1` shows the window; `CHROME_PATH` picks another browser.
+real site. `HEADFUL=1` shows the window; `RIG_SCALE=1.25`
+runs at 125% display scaling, which has its own bugs; `CHROME_PATH` picks another browser.
 
 `npm run smoke`, `verify` and `latency` run against your **real** browser instead.
 `DOPPEL_DEBUG=1` traces every CDP call.
