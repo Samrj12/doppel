@@ -227,6 +227,7 @@ const axKey = (n: AXNode): string => `${n.sid ?? ""}/${n.backendDOMNodeId}`;
 // --- Snapshot rendering (pure functions; unit-testable without a browser) ----
 
 interface RenderItem {
+  key: string; // identity of the element across snapshots of the same document
   depth: number;
   role: string;
   name: string;
@@ -299,6 +300,8 @@ export interface SnapshotOpts {
   offset?: number;
   limit?: number;
   withinNode?: NodeRef;
+  since?: SeenPage; // report only what differs from this, when that is shorter
+  onSeen?: (page: SeenPage, changesOnly: boolean) => void; // the page as it is now
   withinRole?: string;
   urls?: boolean;
 }
@@ -367,7 +370,7 @@ export function buildSnapshotTree(
 
     if (isTarget(node)) {
       const url = roleStr === "link" && showUrls ? axProp(node, "url") : undefined;
-      const self: RenderItem = { depth: 0, role: roleStr, name, flags: flagsOf(node), value, url: typeof url === "string" ? linkUrl(url) : undefined };
+      const self: RenderItem = { key: keyOf(node), depth: 0, role: roleStr, name, flags: flagsOf(node), value, url: typeof url === "string" ? linkUrl(url) : undefined };
       self.ref = refOf(node);
       return { items: [self, ...deeper(childItems)], actionable: 1 + childAct };
     }
@@ -381,7 +384,7 @@ export function buildSnapshotTree(
 
     if (showContext) {
       if (value === name) value = "";
-      const self: RenderItem = { depth: 0, role: roleStr, name, flags: flagsOf(node), value };
+      const self: RenderItem = { key: keyOf(node), depth: 0, role: roleStr, name, flags: flagsOf(node), value };
       return { items: [self, ...deeper(childItems)], actionable: childAct };
     }
     return { items: childItems, actionable: childAct }; // drop self; children rise
@@ -451,6 +454,16 @@ export function buildSnapshotTree(
   }
   const banner = modalNotes.length ? modalNotes.join("\n") + "\n" : "";
 
+  if (opts.onSeen) {
+    giveKeys(items);
+    const changes = opts.since ? changesSince(opts.since, items, render) : null;
+    const whole = changes == null ? 0 : items.reduce((n, it) => n + it.depth * 2 + it.name.length + it.role.length + it.value.length + 12, 0);
+    const brief = changes != null && changes.length < Math.max(400, whole * 0.6);
+    opts.onSeen(new SeenPage(items), brief);
+    if (brief) return banner + changes;
+    printedUrl.clear();
+  }
+
   // grep: keep matching items PLUS their ancestor chain (so a hit shows its group
   // path, not a context-less line). Ancestors come from a running depth stack.
   let kept = items;
@@ -489,6 +502,120 @@ export function buildSnapshotTree(
   return banner + header + page.map(render).join("\n");
 }
 
+// Text Chrome generates (CSS content) has no element of its own; it is identified by
+// giveKeys() from what is around it.
+const keyOf = (n: AXNode): string => (n.backendDOMNodeId != null ? axKey(n) : "");
+
+function giveKeys(items: RenderItem[]): void {
+  const used = new Map<string, number>();
+  const path: RenderItem[] = [];
+  for (const it of items) {
+    path.length = Math.min(path.length, it.depth);
+    if (!it.key) it.key = `${path[it.depth - 1]?.key ?? ""}|${it.role}|${it.name}`;
+    const n = used.get(it.key) ?? 0; // one element can appear as more than one line
+    used.set(it.key, n + 1);
+    if (n) it.key += `#${n}`;
+    path[it.depth] = it;
+  }
+}
+
+// What the page looked like at the last look the agent got, to report changes against.
+export class SeenPage {
+  readonly at = new Map<string, { order: number; look: string; label: string; focused: boolean; ref?: number; parent: string }>();
+  constructor(items: RenderItem[]) {
+    const path: string[] = [];
+    items.forEach((it, order) => {
+      path.length = Math.min(path.length, it.depth);
+      this.at.set(it.key, { order, ref: it.ref, parent: path[it.depth - 1] ?? "", ...SeenPage.look(it) });
+      path[it.depth] = it.key;
+    });
+  }
+  static look(it: RenderItem): { look: string; label: string; focused: boolean } {
+    const flags = it.flags.split(" ").filter((f) => f && f !== "focused");
+    return {
+      look: JSON.stringify([it.role, it.name, it.value, flags, it.url]),
+      label: `${it.role}${it.name ? ` ${JSON.stringify(it.name)}` : ""}${it.ref != null ? ` [${it.ref}]` : ""}`,
+      focused: it.flags.split(" ").includes("focused"),
+    };
+  }
+}
+
+const MAX_GONE = 25; // removed lines listed one by one
+
+function changesSince(old: SeenPage, items: RenderItem[], render: (it: RenderItem) => string): string {
+  const present = new Set(items.map((it) => it.key));
+  const gone = new Map([...old.at].filter(([k]) => !present.has(k)));
+  // Pages often redraw a section as it was. A new line that reads exactly like one that
+  // went is that line; only a control's [ref] is news.
+  const twins = new Map<string, string[]>();
+  for (const [k, v] of gone) (twins.get(v.look) ?? twins.set(v.look, []).get(v.look)!).push(k);
+
+  const mark: string[] = [];
+  const note: string[] = [];
+  const oldOrder: number[] = [];
+  items.forEach((it, i) => {
+    const now = SeenPage.look(it);
+    let was = old.at.get(it.key);
+    if (!was) {
+      const twin = twins.get(now.look)?.shift();
+      if (twin != null) {
+        was = gone.get(twin)!;
+        gone.delete(twin);
+        if (it.ref != null) note[i] = was.ref != null ? ` (was [${was.ref}])` : "";
+      }
+    }
+    if (was && it.role !== "ListMarker") oldOrder.push(was.order); // bullets are all alike
+    // Losing focus is implied by something else gaining it.
+    mark[i] = !was ? "+" : was.look !== now.look || note[i] != null || (now.focused && !was.focused) ? "~" : "";
+  });
+  const moved = oldOrder.length - longestRise(oldOrder);
+  if (!mark.some(Boolean) && !gone.size && !moved) return "(nothing on the page changed)";
+
+  // Each new or changed line, under the unchanged lines that contain it.
+  const keep = new Array<boolean>(items.length).fill(false);
+  const path: number[] = [];
+  items.forEach((it, i) => {
+    path.length = Math.min(path.length, it.depth);
+    if (mark[i]) {
+      keep[i] = true;
+      for (const p of path) if (p != null) keep[p] = true;
+    }
+    path[it.depth] = i;
+  });
+  const out = items.flatMap((it, i) => (keep[i] ? [`${mark[i] || " "} ${render(it)}${note[i] ?? ""}`] : []));
+
+  // A section that went is one line, with how much was in it.
+  const inside = new Map<string, number>();
+  const tops: string[] = [];
+  for (const [k, v] of gone) {
+    let top = "";
+    for (let p = v.parent; p; p = old.at.get(p)?.parent ?? "") if (gone.has(p)) top = p;
+    if (top) inside.set(top, (inside.get(top) ?? 0) + 1);
+    else tops.push(k);
+  }
+  for (const k of tops.slice(0, MAX_GONE)) out.push(`- ${gone.get(k)!.label}${inside.has(k) ? ` and ${inside.get(k)} inside` : ""}`);
+  if (tops.length > MAX_GONE) out.push(`- (${tops.length - MAX_GONE} more gone)`);
+  if (moved) out.push(`(${moved} unchanged line${moved > 1 ? "s" : ""} moved; doppel_snapshot shows the new order)`);
+  return out.join("\n");
+}
+
+// Length of the longest increasing run (not necessarily adjacent): the lines that kept
+// their relative order. The rest moved.
+function longestRise(a: number[]): number {
+  const tails: number[] = [];
+  for (const x of a) {
+    let lo = 0;
+    let hi = tails.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (tails[mid] < x) lo = mid + 1;
+      else hi = mid;
+    }
+    tails[lo] = x;
+  }
+  return tails.length;
+}
+
 function dedupText(items: RenderItem[]): RenderItem[] {
   const stack: number[] = [];
   const drop: boolean[] = new Array(items.length).fill(false);
@@ -499,6 +626,7 @@ function dedupText(items: RenderItem[]): RenderItem[] {
       const n = it.name.toLowerCase();
       const dup = (o: RenderItem | undefined) => !!o && o.name.toLowerCase() === n;
       const parent = stack.length ? items[stack[stack.length - 1]] : undefined;
+      if (parent?.ref != null && parent.value.trim().toLowerCase() === n.trim()) drop[i] = true;
       const prev = items[i - 1];
       const next = items[i + 1];
       if (dup(parent) || (prev?.ref != null && dup(prev)) || (next?.ref != null && dup(next))) drop[i] = true;
@@ -526,6 +654,7 @@ process.once("exit", () => {
   for (const d of uploadDirs) rmSync(d, { recursive: true, force: true });
 });
 
+const CLOSING_CAP_MS = 450;     // closing animations of common dialog libraries take 150 to 300ms
 const DIALOG_WAIT_MS = 1200;    // how long a dialog may cover a target before we report it
 const MAX_LAYER_CONTROLS = 12;
 const FRAME_READ_CAP_MS = 5000; // max wait for one cross-site iframe, so a hung one can't stall the page
@@ -600,6 +729,7 @@ export class TabSession {
   private controls = new Map<string | undefined, Set<number>>(); // renderer -> nodes with an actionable role in the last snapshot
   private frames = new Map<string, { parent?: string; frameId: string }>(); // cross-site iframes: child session -> place
   private lostTo: string | null = null; // the page Chrome ended our session over, while the tab is still open
+  private mayHaveClosed = false; // a click or key press since the last look
   private acts = 0; // bumps on every input, for the shadow check
   private shadow = shadowEnabled()
     ? new ShadowCheck(
@@ -611,6 +741,7 @@ export class TabSession {
         }
       )
     : null;
+  private seen: { gen: number; page: SeenPage } | null = null; // the last whole-page look the agent got
   private uploads = new Map<string, string>(); // file input -> the paths last set on it
   private attached = false;
   private capture = new TabCapture(); // buffered network + console for THIS tab
@@ -648,6 +779,7 @@ export class TabSession {
   markDetached(url?: string): void {
     this.attached = false;
     this.lostTo = url ?? null;
+    this.seen = null;
     this.shadow?.reset();
     this.frames.clear();
     // What the page does while we are detached is unseen, so no ref can be trusted after.
@@ -1041,7 +1173,7 @@ export class TabSession {
   }
 
   async snapshot(
-    opts: { interactive?: boolean; grep?: string; offset?: number; limit?: number; within?: number | string; settle?: boolean; urls?: boolean } = {}
+    opts: { interactive?: boolean; grep?: string; offset?: number; limit?: number; within?: number | string; settle?: boolean; urls?: boolean; changes?: boolean; onBrief?: () => void } = {}
   ): Promise<string> {
     await this.ensureAttached();
     this.assertNoDialog();
@@ -1068,7 +1200,12 @@ export class TabSession {
           this.assertNoDialog();
           growing = await this.stillGrowing();
         }
-        return { nodes: await this.readPage(), settling: stillBusy || growing };
+        let nodes = await this.readPage();
+        // A dialog that was open before a click or key press may be fading out because of it.
+        const dialog = opts.settle && this.mayHaveClosed ? nodes.find(isModal) : undefined;
+        if (dialog?.backendDOMNodeId != null && this.seen?.page.at.has(axKey(dialog)) && (await this.goesAway(dialog))) nodes = await this.readPage();
+        this.mayHaveClosed = false;
+        return { nodes, settling: stillBusy || growing };
       };
       const page = await read().catch(async (e: Error) => {
         // Chrome ended the debugger session mid-read (the tab changed renderer under it).
@@ -1078,9 +1215,16 @@ export class TabSession {
         return read();
       });
 
+      // Only a look at the whole page can serve as, or be compared with, the last one.
+      const whole = !opts.interactive && !opts.grep && !opts.offset && opts.within == null;
+      const since = opts.changes && this.seen?.gen === this.docGen ? this.seen.page : undefined;
+      const onSeen = (p: SeenPage, brief: boolean): void => {
+        this.seen = { gen: this.docGen, page: p };
+        if (brief) opts.onBrief?.();
+      };
       const tree = buildSnapshotTree(
         page.nodes,
-        { interactive: opts.interactive, grep: opts.grep, offset: opts.offset, limit: opts.limit, withinNode, withinRole, urls: opts.urls },
+        { interactive: opts.interactive, grep: opts.grep, offset: opts.offset, limit: opts.limit, withinNode, withinRole, urls: opts.urls, ...(whole ? { since, onSeen } : {}) },
         (n) => this.refOf(n)
       );
       if (this.shadow) setTimeout(() => void this.shadow?.run(), 0); // after this result is on its way
@@ -1088,6 +1232,18 @@ export class TabSession {
         ? `${tree}\n\n(page still settling; if an expected control is missing, doppel_wait_for it or re-snapshot.)`
         : tree;
     });
+  }
+
+  // Did an open dialog close within the time closing animations take?
+  private async goesAway(dialog: AXNode): Promise<boolean> {
+    const deadline = Date.now() + CLOSING_CAP_MS;
+    while (Date.now() < deadline) {
+      const r = await this.cdp<{ nodes?: AXNode[] }>("Accessibility.getPartialAXTree", { backendNodeId: dialog.backendDOMNodeId, fetchRelatives: false }, 5000, dialog.sid).catch(() => null);
+      const n = r?.nodes?.[0];
+      if (!n || n.ignored || !isModal(n)) return true;
+      await delay(50);
+    }
+    return false;
   }
 
   // Wait for the page to stop building itself (late-hydrating islands), capped: neither its
@@ -1647,6 +1803,7 @@ export class TabSession {
     // The FIRST input to a freshly-opened background tab can stall (render-throttle
     // warmup); the generous timeout absorbs it. Warm clicks return in milliseconds.
     this.acts++;
+    this.mayHaveClosed = true;
     const send = (type: string, rest: object = {}) => this.cdp("Input.dispatchMouseEvent", { type, x, y, modifiers, ...rest }, 12000, p.sid);
     const button = { button: "left", buttons: 1, clickCount: 1 };
     const pressed = Promise.all([send("mouseMoved"), send("mousePressed", button)]);
@@ -1751,6 +1908,7 @@ export class TabSession {
     this.assertNoDialog();
     this.capture.bumpAction();
     this.acts++;
+    this.mayHaveClosed = true;
     const parts = name.length > 1 && name.includes("+") ? name.split("+").map((s) => s.trim()) : [name];
     const keyName = parts.pop()!;
     let modifiers = 0;

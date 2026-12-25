@@ -16,6 +16,7 @@ import type { Readable, Writable } from "node:stream";
 export const PORT = Number(process.env.TEST_BRIDGE_PORT ?? 9444);
 process.env.DOPPEL_PORT = String(PORT);
 process.env.DOPPEL_TOKEN = "doppel-test-rig";
+process.env.DOPPEL_SHADOW_DIR ??= join(tmpdir(), "doppel-no-shadow"); // keep test pages out of the user's own log
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_CHROME = [

@@ -320,6 +320,69 @@ const CASES: Case[] = [
     const s = await c.open(`<button onclick="got(1)">Go</button><div id=sp style="position:fixed;inset:0;background:#fffc">Loading</div><script>setTimeout(()=>sp.remove(),2000)</script>`);
     eq(await c.click(s, "Go"), "GOT 1");
   }],
+  ["changes: only what changed, with its surroundings", async (c) => {
+    const rows = Array.from({ length: 60 }, (_, i) => `<li>Row number ${i} <button>Open ${i}</button></li>`).join("");
+    await c.open(`<h2 id=sum>Subtotal (1 item): $6.99</h2><button id=add onclick="sum.textContent='Subtotal (2 items): $13.98';ul.children[5].remove();ul.insertAdjacentHTML('afterbegin','<li><button>Brand new</button></li>');qty.value=2">Add</button><input id=qty aria-label=Quantity value=1><section aria-label=Results><ul id=ul>${rows}</ul></section>`);
+    const full = await c.d.snapshot();
+    const refs = c.ref(full, '"Open 30"');
+    await c.d.click(c.ref(full, '"Add"'));
+    const { text, changesOnly } = await c.d.look();
+    check(changesOnly, "expected changes only");
+    check(/^~ heading "Subtotal \(2 items\): \$13.98"/m.test(text) && /^~ .*Quantity.*value="2"/m.test(text), text);
+    check(/^\+ +button "Brand new" \[\d+\]/m.test(text) && /^- button "Open 5" \[\d+\]/m.test(text), text);
+    check(/^ +region "Results"/m.test(text), `no surroundings: ${text}`);
+    check(!text.includes("Open 30") && !text.includes("moved"), text);
+    check(text.length < full.length / 4, `${text.length} of ${full.length}`);
+    await c.d.click(refs); // a ref from the earlier full page still works
+    await c.d.click(c.ref(text, '"Brand new"'));
+  }],
+  ["changes: nothing, reorder, checkbox, and what grep looked at in between", async (c) => {
+    const filler = Array.from({ length: 40 }, (_, i) => `<p>Paragraph ${i}</p>`).join("");
+    const s = await c.open(`<input type=checkbox aria-label=Agree><ul id=ul><li><button>A</button><li><button>B</button><li><button>C</button></ul><button onclick="ul.append(ul.firstElementChild)">Rotate</button><button onclick="1">Idle</button>${filler}`);
+    await c.d.click(c.ref(s, "Idle"));
+    await c.d.look();
+    await c.d.click(c.ref(s, "Idle"));
+    eq((await c.d.look()).text, "(nothing on the page changed)");
+    await c.d.click(c.ref(s, "Agree"));
+    await c.d.snapshot({ grep: "Agree" }); // a narrow look must not count as having seen the page
+    check(/^~ checkbox "Agree" \[\d+\] checked/m.test((await c.d.look()).text), "tick not reported");
+    await c.d.click(c.ref(s, "Rotate"));
+    check((await c.d.look()).text.includes("moved"), "reorder not reported");
+    // The same, by a page that rebuilds the list instead of moving its items.
+    const r = await c.open(`<ul id=ul><li>Alpha<li>Beta<li>Gamma</ul><button onclick="ul.innerHTML='<li>Gamma<li>Alpha<li>Beta'">Sort</button>${filler}`);
+    await c.d.click(c.ref(r, "Sort"));
+    check((await c.d.look()).text.includes("moved"), "rebuilt reorder not reported");
+  }],
+  ["changes: a dialog that is fading out is not reported as open", async (c) => {
+    const filler = Array.from({ length: 40 }, (_, i) => `<p>Paragraph ${i}</p>`).join("");
+    const s = await c.open(`<style>#d{transition:opacity .25s}</style><button onclick="d.style.display='block'">Open</button><div id=d role=dialog aria-modal=true aria-label=About style="display:none;position:fixed;inset:80px;background:#fff"><p>Text</p><button onclick="d.style.opacity=0;setTimeout(()=>d.remove(),300)">Shut</button></div>${filler}`);
+    await c.d.click(c.ref(s, "Open"));
+    const open = await c.d.look();
+    check(open.text.includes('modal open: dialog "About"'), open.text);
+    await c.d.click(c.ref(open.text.split("\n").slice(1).join("\n"), '"Shut"'));
+    const shut = await c.d.look();
+    check(!shut.text.includes("modal open") && /^- dialog "About"/m.test(shut.text), shut.text);
+  }],
+  ["changes: redrawn text cancels out, removed sections are one line, values once", async (c) => {
+    const filler = Array.from({ length: 40 }, (_, i) => `<p>Paragraph ${i}</p>`).join("");
+    const card = `<p>FREE delivery</p><p>Monday</p><button>Proceed</button>`;
+    const s = await c.open(`<div id=card>${card}</div><section id=side aria-label=Slides><h2>Cities</h2><button>Paris</button><button>Rome</button></section><input id=q aria-label=Qty value=1><button onclick="card.innerHTML=card.innerHTML;side.remove();q.value='2'">Update</button>${filler}`);
+    const old = c.ref(s, "Proceed");
+    await c.d.click(c.ref(s, "Update"));
+    const { text } = await c.d.look();
+    check(!text.includes("FREE delivery") && !text.includes("Monday"), `redrawn text reported: ${text}`);
+    check(new RegExp(`^~ button "Proceed" \\[\\d+\\] \\(was \\[${old}\\]\\)`, "m").test(text), `new ref not given: ${text}`);
+    check(/^- region "Slides" and \d+ inside$/m.test(text) && !text.includes("Paris"), text);
+    check(/^~ textbox "Qty" \[\d+\] value="2"/m.test(text) && !/StaticText "2"/.test(text), text);
+  }],
+  ["changes: a new page or a mostly new page is sent whole", async (c) => {
+    const s = await c.open(`<button onclick="document.querySelector('main').innerHTML='<h1>Second</h1>'+'<p>Different text entirely here</p>'.repeat(30)">Swap</button><main>${"<p>First version of the text</p>".repeat(30)}</main>`);
+    await c.d.click(c.ref(s, "Swap"));
+    const a = await c.d.look();
+    check(!a.changesOnly && a.text.includes("Second"), a.text.slice(0, 300));
+    await c.d.reload();
+    check(!(await c.d.look()).changesOnly, "a reloaded page must be sent whole");
+  }],
   ["full-screen link over the page is refused", async (c) => {
     const s = await c.open(`<div id=app><button onclick="got(1)">Buy</button><a href="#ad" onclick="got('ad')" style="position:fixed;inset:0">&nbsp;</a></div>`);
     await fails(c.d.click(c.ref(s, "Buy")), "covered by <a>");

@@ -189,6 +189,12 @@ export class Doppel {
   async snapshot(opts?: { interactive?: boolean; grep?: string; offset?: number; limit?: number; within?: number | string; settle?: boolean; urls?: boolean }): Promise<string> {
     return this.current().snapshot(opts);
   }
+  /** The page after an action: what changed since the agent's last look, or all of it. */
+  async look(): Promise<{ text: string; changesOnly: boolean }> {
+    let changesOnly = false;
+    const text = await this.current().snapshot({ settle: true, changes: true, onBrief: () => (changesOnly = true) });
+    return { text, changesOnly };
+  }
   async scroll(ref: number): Promise<{ scrolled: number }> {
     return this.current().scroll(ref);
   }

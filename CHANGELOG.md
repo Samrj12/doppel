@@ -3,6 +3,12 @@
 Doppel = the `doppel-mcp` server (npm) + the Doppel browser extension (Chrome Web Store).
 Ship the two together; they share a wire protocol and a version number.
 
+## 0.10.0
+- After an action, the result is what changed on the page (`+` new, `~` changed, `-` gone)
+  instead of the whole page. A new page, or one that mostly changed, is still sent whole,
+  and `doppel_snapshot` always is.
+- A dialog that is fading out after a click or key press is no longer reported as open.
+
 ## 0.9.3
 - When something covers a target, the error says what it is and lists its controls with
   refs, whether or not the page marked it as a dialog. The agent decides whether to answer

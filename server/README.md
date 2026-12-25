@@ -10,6 +10,13 @@ locally, nothing leaves your machine.
 
 ## What's new
 
+**0.10.0**
+
+- After an action, the result is what changed on the page (`+` new, `~` changed, `-` gone)
+  instead of the whole page. A new page, or one that mostly changed, is still sent whole,
+  and `doppel_snapshot` always is.
+- A dialog that is fading out after a click or key press is no longer reported as open.
+
 **0.9.3**
 
 - When something covers a target, the error says what it is and lists its controls with
@@ -131,8 +138,8 @@ connects automatically. No token, no pairing step.
 `doppel_upload`, `doppel_press_key`, `doppel_dialog`, `doppel_scroll`, `doppel_hover`, `doppel_wait_for`, `doppel_screenshot`,
 `doppel_batch` (array of actions in one call), `doppel_network` (request feed + detail +
 `sinceLastAction`), `doppel_console` (errors/warnings, opt-in page console), and multi-tab
-(`doppel_list_tabs` / `new_tab` / `select_tab` / `close_tab`). Actions return a
-fresh snapshot by default.
+(`doppel_list_tabs` / `new_tab` / `select_tab` / `close_tab`). Actions return
+what changed on the page by default.
 
 ## Security
 

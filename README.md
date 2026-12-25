@@ -56,7 +56,8 @@ something covers the element, the error says what it is and lists its controls, 
 agent can answer or close it.
 
 **Waiting.** Navigation, page data, new tabs and dialogs are followed through browser
-events. The post-action snapshot waits for the new page to be ready.
+events. After an action the agent gets what changed on the page, once it is ready, instead of the
+whole page again.
 
 **Staying out of the way.** Tabs open in the background, in a purple tab group named for
 the task, and never take focus. `Runtime.enable` is never called unless you ask for the

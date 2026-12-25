@@ -31,13 +31,13 @@ function newTabNote(r: { newTab?: { tabId: number; url?: string }; untrackedTab?
 
 async function withSnapshot(doppel: Doppel, text: string, includeSnapshot: boolean): Promise<ToolText> {
   if (!includeSnapshot) return textResult(text);
-  let snap: string;
   try {
-    snap = await doppel.snapshot({ settle: true });
+    const { text: page, changesOnly } = await doppel.look();
+    const head = changesOnly ? "changes since your last look (+ new, ~ changed, - gone; doppel_snapshot for the whole page)" : "page snapshot";
+    return textResult(`${text}\n\n--- ${head} ---\n${page}`);
   } catch (e) {
-    snap = `(snapshot unavailable: ${(e as Error).message})`;
+    return textResult(`${text}\n\n--- page snapshot ---\n(snapshot unavailable: ${(e as Error).message})`);
   }
-  return textResult(`${text}\n\n--- page snapshot ---\n${snap}`);
 }
 
 // Navigation is restricted to http/https and about:blank; other schemes (file,
@@ -107,7 +107,7 @@ async function main() {
   const { token, generated } = getTokenInfo();
   const bridge = new Bridge(PORT, token);
   const doppel = new Doppel(bridge);
-  const server = new McpServer({ name: "doppel", version: "0.9.3" });
+  const server = new McpServer({ name: "doppel", version: "0.10.0" });
 
   // Warn if the connected extension's version drifts from this server's (the two
   // share a wire protocol). Keep EXTENSION_VERSION in lockstep with the manifest.
@@ -522,7 +522,7 @@ async function main() {
     "doppel_batch",
     {
       description:
-        "Apply a SEQUENCE of actions (click/type/press_key/hover) in ONE call, in order. PREFER THIS over separate click/type calls whenever you can already see the targets in the current snapshot - e.g. filling a form, ticking several checkboxes, or 'pick an option then click Continue'. Each separate tool call costs a full model round-trip; a batch is one. Refs come from the latest snapshot, so all targets must exist on the SAME page (a batch can't span a navigation). Stops at the first failed op and reports which one. Returns one snapshot at the end.",
+        "Apply a SEQUENCE of actions (click/type/press_key/hover) in ONE call, in order. PREFER THIS over separate click/type calls whenever you can already see the targets in the current snapshot - e.g. filling a form, ticking several checkboxes, or 'pick an option then click Continue'. Each separate tool call costs a full model round-trip; a batch is one. Refs come from the latest snapshot, so all targets must exist on the SAME page (a batch can't span a navigation). Stops at the first failed op and reports which one. Returns what changed on the page at the end.",
       inputSchema: {
         ops: z
           .array(
