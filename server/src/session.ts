@@ -13,6 +13,7 @@ import { basename, join } from "node:path";
 import { Bridge, CdpEvent } from "./bridge";
 import { TabCapture, NetFilter, ConsoleFilter, filterRegex } from "./capture";
 import { DomIndex, DomSnapshot, SNAPSHOT_STYLES } from "./dom";
+import { ShadowCheck, shadowEnabled } from "./shadow";
 
 // AX roles worth surfacing to the agent as actionable targets.
 const ACTIONABLE = new Set([
@@ -597,6 +598,17 @@ export class TabSession {
   private controls = new Map<string | undefined, Set<number>>(); // renderer -> nodes with an actionable role in the last snapshot
   private frames = new Map<string, { parent?: string; frameId: string }>(); // cross-site iframes: child session -> place
   private lostTo: string | null = null; // the page Chrome ended our session over, while the tab is still open
+  private acts = 0; // bumps on every input, for the shadow check
+  private shadow = shadowEnabled()
+    ? new ShadowCheck(
+        (m, p = {}, ms = 15000) => this.bridge.cdp(m, p, this.tabId, ms, undefined, m === "DOMSnapshot.captureSnapshot"),
+        () => `${this.acts}/${this.docGen}/${this.navSeq}`,
+        async () => {
+          const url = (await this.currentEntry())?.url ?? "";
+          return URL.canParse(url) ? new URL(url).host : "";
+        }
+      )
+    : null;
   private uploads = new Map<string, string>(); // file input -> the paths last set on it
   private attached = false;
   private capture = new TabCapture(); // buffered network + console for THIS tab
@@ -634,6 +646,7 @@ export class TabSession {
   markDetached(url?: string): void {
     this.attached = false;
     this.lostTo = url ?? null;
+    this.shadow?.reset();
     this.frames.clear();
     // What the page does while we are detached is unseen, so no ref can be trusted after.
     this.refs.clear();
@@ -1068,6 +1081,7 @@ export class TabSession {
         { interactive: opts.interactive, grep: opts.grep, offset: opts.offset, limit: opts.limit, withinNode, withinRole, urls: opts.urls },
         (n) => this.refOf(n)
       );
+      if (this.shadow) setTimeout(() => void this.shadow?.run(), 0); // after this result is on its way
       return page.settling
         ? `${tree}\n\n(page still settling; if an expected control is missing, doppel_wait_for it or re-snapshot.)`
         : tree;
@@ -1581,13 +1595,19 @@ export class TabSession {
     this.capture.bumpAction(); // new correlation window: requests from this click/type get tagged
     // The FIRST input to a freshly-opened background tab can stall (render-throttle
     // warmup); the generous timeout absorbs it. Warm clicks return in milliseconds.
-    await this.inputOrDialog(
-      Promise.all([
-        this.cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x, y, modifiers }, 12000, p.sid),
-        this.cdp("Input.dispatchMouseEvent", { type: "mousePressed", x, y, modifiers, button: "left", buttons: 1, clickCount: 1 }, 12000, p.sid),
-        this.cdp("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, modifiers, button: "left", buttons: 1, clickCount: 1 }, 12000, p.sid),
-      ])
-    );
+    this.acts++;
+    const send = (type: string, rest: object = {}) => this.cdp("Input.dispatchMouseEvent", { type, x, y, modifiers, ...rest }, 12000, p.sid);
+    const button = { button: "left", buttons: 1, clickCount: 1 };
+    const pressed = Promise.all([send("mouseMoved"), send("mousePressed", button)]);
+    // Chrome runs these in order. If it ended the debugger session after confirming the
+    // press, the release got through and is what replaced the page: the click happened, and
+    // only its reply was lost.
+    const released = send("mouseReleased", button).catch(async (e: Error) => {
+      await pressed;
+      if (!(await this.waitUntil(() => !this.attached, 500)) || this.lostTo === null) throw e;
+      this.navSeq++;
+    });
+    await this.inputOrDialog(Promise.all([pressed, released]));
   }
 
   // What a click/keypress set in motion, read from the events that arrived before the
@@ -1679,6 +1699,7 @@ export class TabSession {
     await this.ensureAttached();
     this.assertNoDialog();
     this.capture.bumpAction();
+    this.acts++;
     const parts = name.length > 1 && name.includes("+") ? name.split("+").map((s) => s.trim()) : [name];
     const keyName = parts.pop()!;
     let modifiers = 0;

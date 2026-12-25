@@ -298,10 +298,10 @@ export class Bridge extends EventEmitter {
   closeDoppelTabs(opts: { all?: boolean; skipActive?: boolean } = {}): Promise<{ closed: number }> {
     return this.request("closeDoppelTabs", opts);
   }
-  cdp<T = unknown>(method: string, params: Record<string, unknown> = {}, tabId?: number, timeoutMs = 15000, sessionId?: string): Promise<T> {
+  cdp<T = unknown>(method: string, params: Record<string, unknown> = {}, tabId?: number, timeoutMs = 15000, sessionId?: string, untrimmed = false): Promise<T> {
     const t0 = performance.now();
     this.dlog(`cdp -> ${method}${tabId != null ? ` (tab ${tabId})` : ""}`);
-    return this.request<T>("cdp", { method, params, tabId, sessionId }, timeoutMs, `cdp ${method}`).then(
+    return this.request<T>("cdp", { method, params, tabId, sessionId, ...(untrimmed ? { untrimmed } : {}) }, timeoutMs, `cdp ${method}`).then(
       (r) => {
         this.dlog(`cdp <- ${method} ok ${(performance.now() - t0).toFixed(0)}ms`);
         return r;

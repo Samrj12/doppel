@@ -119,7 +119,7 @@ export class VTree {
 
   // The focused element is not part of a DOM snapshot. Outside a shadow root `:focus` names
   // only its host, so follow it inward.
-  private async focused(): Promise<number | null> {
+  async focused(): Promise<number | null> {
     let at: number = (await this.cdp("DOM.getDocument", { depth: 0 })).root.nodeId;
     let found: number | null = null;
     for (;;) {
@@ -271,7 +271,7 @@ export class VTree {
   }
 }
 
-const PROPS = new Set(["disabled", "checked", "expanded", "selected", "required", "readonly", "invalid", "pressed", "modal", "focused", "url"]);
+export const PROPS = new Set(["disabled", "checked", "expanded", "selected", "required", "readonly", "invalid", "pressed", "modal", "focused", "url"]);
 /** What a reader of the page gets, in order: role, name, value and state of each exposed node. */
 export function readable(nodes: AX[], rootId: string, ids = true): string[] {
   const by = new Map(nodes.map((n) => [n.nodeId, n]));

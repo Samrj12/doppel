@@ -37,6 +37,9 @@ const ALLOWED_CDP = new Set([
   "Page.getLayoutMetrics",
   "DOM.enable",
   "DOM.getDocument", // read-only: the document node, to scroll the page
+  // Read-only: find the focused element, inside components too.
+  "DOM.querySelector",
+  "DOM.pushNodesByBackendIdsToFrontend",
   "DOM.scrollIntoViewIfNeeded",
   "DOM.getBoxModel",
   "DOM.getContentQuads",
@@ -59,6 +62,8 @@ const ALLOWED_CDP = new Set([
   // Read-only: the accessibility ancestors of one node, to name the dialog that
   // covers a click target.
   "Accessibility.getPartialAXTree",
+  // Read-only: the accessibility nodes under one element.
+  "Accessibility.queryAXTree",
   // Emulate focus on background (active:false) tabs so synthetic input actually
   // lands; without it, Chrome occlusion-throttles the tab and clicks/types no-op.
   "Emulation.setFocusEmulationEnabled",
@@ -288,7 +293,7 @@ async function handleMessage(data) {
         break;
       case "cdp":
         if (typeof msg.tabId !== "number") throw new Error("cdp requires an explicit tabId");
-        result = await sendCdp(msg.tabId, msg.method, msg.params, msg.sessionId);
+        result = await sendCdp(msg.tabId, msg.method, msg.params, msg.sessionId, !!msg.untrimmed);
         break;
       case "selectOption":
         if (typeof msg.tabId !== "number") throw new Error("selectOption requires an explicit tabId");
@@ -638,12 +643,12 @@ function trimDomSnapshot({ documents, strings }) {
   }));
   return { documents: docs, strings: kept };
 }
-const TRIM = { "Accessibility.getFullAXTree": trimAxTree, "DOMSnapshot.captureSnapshot": trimDomSnapshot };
+const TRIM = { "Accessibility.getFullAXTree": trimAxTree, "Accessibility.queryAXTree": trimAxTree, "DOMSnapshot.captureSnapshot": trimDomSnapshot };
 
 // Called synchronously from the message handler, so commands reach Chrome in the
 // order the server sent them (the server pipelines independent commands and relies
 // on CDP's in-order execution).
-function sendCdp(tabId, method, params, sessionId) {
+function sendCdp(tabId, method, params, sessionId, untrimmed) {
   if (method === "Target.setAutoAttach") {
     const run = () => command(tabId, method, AUTO_ATTACH, sessionId);
     return attached.has(tabId) ? run() : notAttached(tabId);
@@ -655,7 +660,7 @@ function sendCdp(tabId, method, params, sessionId) {
     return Promise.reject(new Error("blocked url scheme"));
   }
   if (method === "Page.reload") params = { ignoreCache: !!(params && params.ignoreCache) };
-  const trim = TRIM[method];
+  const trim = untrimmed ? undefined : TRIM[method];
   const run = () => {
     const reply = command(tabId, method, params || {}, sessionId);
     return trim ? reply.then(trim) : reply;
