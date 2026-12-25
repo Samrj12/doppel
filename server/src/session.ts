@@ -580,7 +580,7 @@ interface Target {
 // Where to act: x, y on the page for reporting; `at` in the element's own renderer, which
 // is where input goes. (Routed through the page, input reaches a cross-site iframe only
 // once the browser has drawn it in place, which a background tab may never do.)
-type ActPoint = Point & { at: Point; sid?: string; attrs: Record<string, string>; keyboard?: boolean };
+type ActPoint = Point & { at: Point; sid?: string; attrs: Record<string, string>; keyboard?: string }; // keyboard: press this key instead, the element has focus
 
 const add = (o: Point, ux: Point, uy: Point, p: Point): Point => ({ x: o.x + ux.x * p.x + uy.x * p.y, y: o.y + ux.y * p.x + uy.y * p.y });
 const inside = (p: Point, vp: Viewport): boolean => p.x >= 0 && p.y >= 0 && p.x <= vp.w && p.y <= vp.h;
@@ -1040,11 +1040,19 @@ export class TabSession {
       const read = async (): Promise<{ nodes: AXNode[]; settling: boolean }> => {
         // Never read a half-navigated page: wait out an in-flight main-frame navigation
         // and the page's own data fetches (both event-driven, capped).
-        const stillBusy = await this.waitReady(opts.settle ? LOAD_CAP_MS : 10000, NET_QUIET_CAP_MS);
+        let stillBusy = await this.waitReady(opts.settle ? LOAD_CAP_MS : 10000, NET_QUIET_CAP_MS);
         this.assertNoDialog();
         // After an action the tree can still be hydrating. When asked to settle, also wait
         // while the page is still adding to itself, capped.
-        const growing = !!opts.settle && (await this.stillGrowing());
+        let growing = !!opts.settle && (await this.stillGrowing());
+        // A request or navigation the action set off can be announced only after the action
+        // was acknowledged, so look again now that the page has gone quiet.
+        const deadline = Date.now() + LOAD_CAP_MS;
+        while (opts.settle && !stillBusy && !this.dialog && Date.now() < deadline && (this.navRequested || this.pageLoading() || this.capture.inflightForAction() > 0)) {
+          stillBusy = await this.waitReady(LOAD_CAP_MS, NET_QUIET_CAP_MS);
+          this.assertNoDialog();
+          growing = await this.stillGrowing();
+        }
         return { nodes: await this.readPage(), settling: stillBusy || growing };
       };
       const page = await read().catch(async (e: Error) => {
@@ -1225,7 +1233,7 @@ export class TabSession {
       5000,
       sid
     ).catch(() => null);
-    if (box?.model && box.model.width > 0 && box.model.height > 0) return [box.model.content];
+    if (box?.model && quadArea(box.model.content) >= 1) return [box.model.content];
     return null;
   }
 
@@ -1323,7 +1331,8 @@ export class TabSession {
   private async waitActionable(target: Target, timeoutMs = 5000): Promise<ActPoint> {
     const { id, sid } = target.node;
     const deadline = Date.now() + timeoutMs;
-    const ids = [id, ...target.labels];
+    // Clicking the label of a dropdown focuses it without opening it, so that is no stand-in.
+    const ids = target.role === "combobox" ? [id] : [id, ...target.labels];
 
     let reason = "element not found";
     let scrollTo: number | null = id; // scroll on entry; again only if off-screen
@@ -1363,11 +1372,16 @@ export class TabSession {
         reason = "not visible";
         prev = null;
         scrollTo = id;
-        // A native checkbox/radio the page hides without tying a label to it is still in
-        // the tab order: focus it and press Space, as a keyboard user does.
-        if (enabled && desc.nodeName === "INPUT" && (attrs["type"] === "checkbox" || attrs["type"] === "radio")) {
+        // Component libraries draw their own checkbox or dropdown and keep the real <input>
+        // with no visible area, for the keyboard. Use it as a keyboard user does.
+        const key =
+          desc.nodeName !== "INPUT" ? null
+          : attrs["type"] === "checkbox" || attrs["type"] === "radio" ? "Space"
+          : target.role === "combobox" ? (attrs["aria-expanded"] === "true" ? "Escape" : "ArrowDown")
+          : null;
+        if (enabled && key) {
           const focused = await this.cdp("DOM.focus", { backendNodeId: id }, 5000, sid).then(() => true, () => false);
-          if (focused) return { x: 0, y: 0, at: { x: 0, y: 0 }, attrs, keyboard: true };
+          if (focused) return { x: 0, y: 0, at: { x: 0, y: 0 }, attrs, keyboard: key };
         } else {
           await adoptStandIns(own);
         }
@@ -1601,7 +1615,7 @@ export class TabSession {
       const p = await this.waitActionable(target);
       const { x, y } = p;
       if (p.keyboard) {
-        await this.pressKey("Space");
+        await this.pressKey(p.keyboard);
         return { clicked: ref, x, y, how: "keyboard" as const, ...this.effects(nav, pop) };
       }
       const newTab = opensNewTab(p.attrs);
@@ -1625,7 +1639,7 @@ export class TabSession {
       let field = await this.fieldState(target.node);
       if (!field.focused) {
         const p = await this.waitActionable(target);
-        if (p.keyboard) throw new Error(`ref ${ref} is a ${target.role}, not a text field`);
+        if (p.keyboard) throw new Error(`ref ${ref} is a ${target.role} that does not take typing; click it instead`);
         await this.dispatchClick(p);
         if (this.dialog) return { typed: 0 };
         field = await this.fieldState(target.node);

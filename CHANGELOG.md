@@ -3,6 +3,12 @@
 Doppel = the `doppel-mcp` server (npm) + the Doppel browser extension (Chrome Web Store).
 Ship the two together; they share a wire protocol and a version number.
 
+## 0.9.1
+- The snapshot after an action waits for data the action loads, such as dropdown options
+  fetched when the list opens.
+- Dropdowns whose real input has no visible area (react-select without search) open. Server
+  only; the extension stays at 0.9.0.
+
 ## 0.9.0
 - **Iframes.** Snapshots include every visible frame, cross-site ones too, and their
   elements can be clicked and typed into like any other.

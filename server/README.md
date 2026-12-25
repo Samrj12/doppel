@@ -10,6 +10,13 @@ locally, nothing leaves your machine.
 
 ## What's new
 
+**0.9.1**
+
+- The snapshot after an action waits for data the action loads, such as dropdown options
+  fetched when the list opens.
+- Dropdowns whose real input has no visible area (react-select without search) open. Server
+  only; the extension stays at 0.9.0.
+
 **0.9.0** - Reliability release. Update the extension together with the server.
 
 - **Iframes.** Snapshots include every visible frame, cross-site ones too, and their

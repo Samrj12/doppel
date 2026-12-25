@@ -101,6 +101,15 @@ const CASES: Case[] = [
     eq(await c.click(s, '"XL"'), "GOT XL");
     await fails(c.d.click(c.ref(s, '"L"')), "disabled");
   }],
+  ["custom dropdown whose input has no area, options rendered on open", async (c) => {
+    // react-select with isSearchable={false}: options load on open, exist only while open, and a blur closes it.
+    c.route("/options", (_q, r) => void setTimeout(() => r.writeHead(200).end("[]"), 500));
+    const s = await c.open(`<label for=i>Visa status</label><div style="position:relative;border:1px solid;width:300px;height:38px"><div>Select...</div><input id=i role=combobox aria-expanded=false aria-readonly=true style="opacity:0;width:1px;padding:0;border:0;transform:scale(.01);position:relative"></div><p>Text around it</p><div id=m></div>
+      <script>const set=o=>{i.setAttribute("aria-expanded",o);if(!o)m.innerHTML=""};i.onkeydown=e=>{if(e.key!=="ArrowDown"||m.innerHTML)return;set(true);fetch("/options").then(()=>{m.innerHTML=["Citizen","F-1 OPT","H-1B"].map(x=>'<div role=option onmousedown="event.preventDefault()" onclick="got(this.textContent);set(false)">'+x+'</div>').join("")})};i.onblur=()=>set(false)</script>`);
+    check(!s.includes("option"), "options must not exist yet");
+    await c.d.click(c.ref(s, "combobox"));
+    eq(await c.click(await c.d.snapshot({ settle: true }), "F-1 OPT"), "GOT F-1 OPT");
+  }],
   ["typing over a selection replaces it", async (c) => {
     const r = c.ref(await c.open(`<input aria-label=Name value=Perplexity style="width:500px">`), "Name");
     await c.d.click(r);
