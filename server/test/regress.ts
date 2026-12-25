@@ -384,6 +384,21 @@ const CASES: Case[] = [
     check(/^- region "Slides" and \d+ inside$/m.test(text) && !text.includes("Paris"), text);
     check(/^~ textbox "Qty" \[\d+\] value="2"/m.test(text) && !/StaticText "2"/.test(text), text);
   }],
+  ["long text is cut in a whole-page look, whole when asked for", async (c) => {
+    const long = "Lorem ipsum dolor ".repeat(60) + "THE END";
+    const s = await c.open(`<section aria-label=Story><p>${long}</p></section><button>Short</button><button aria-label="Buy ${"x".repeat(300)}">b</button>`);
+    check(!s.includes("THE END") && /StaticText "Lorem ipsum[^"]*…" \(\+\d+ chars\)/.test(s), s.slice(0, 500));
+    check((await c.d.snapshot({ grep: "Lorem" })).includes("THE END"), "grep must print it all");
+    check((await c.d.snapshot({ within: "Story" })).includes("THE END"), "within must print it all");
+  }],
+  ["long option lists are folded; every option can still be found and chosen", async (c) => {
+    const years = Array.from({ length: 201 }, (_, i) => `<option${i === 95 ? " selected" : ""}>${1900 + i}</option>`).join("");
+    const s = await c.open(`<select aria-label=Year onchange="got(this.value)">${years}</select><select aria-label=Size><option>S<option>M<option>L</select>`);
+    check(s.length < 900 && s.includes('"1900"') && s.includes('"1995"') && s.includes('"2100"') && !s.includes('"1950"'), `${s.length}: ${s.slice(0, 900)}`);
+    check(s.includes('option "L"'), "short lists stay whole");
+    await c.d.click(c.ref(await c.d.snapshot({ grep: 'option "1950"' }), '"1950"'));
+    eq(await c.got(), "GOT 1950");
+  }],
   ["changes: a new page or a mostly new page is sent whole", async (c) => {
     const s = await c.open(`<button onclick="document.querySelector('main').innerHTML='<h1>Second</h1>'+'<p>Different text entirely here</p>'.repeat(30)">Swap</button><main>${"<p>First version of the text</p>".repeat(30)}</main>`);
     await c.d.click(c.ref(s, "Swap"));

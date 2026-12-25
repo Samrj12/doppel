@@ -17,6 +17,7 @@ const PORT = Number(process.env.DOPPEL_PORT ?? 9333);
 // D4: after an action, give the agent the fresh page state in the SAME tool call
 // (default on), so it doesn't need a separate snapshot round-trip. The snapshot settles
 // adaptively (waits only while the tree is still hydrating), so there is no fixed delay.
+const CHANGES = "Report what changed on the page (default true). Usually a few lines, and it waits for the page to settle, so keep it on instead of following up with a wait, snapshot or screenshot.";
 type ToolText = { content: Array<{ type: "text"; text: string }> };
 
 function textResult(text: string): ToolText {
@@ -107,7 +108,7 @@ async function main() {
   const { token, generated } = getTokenInfo();
   const bridge = new Bridge(PORT, token);
   const doppel = new Doppel(bridge);
-  const server = new McpServer({ name: "doppel", version: "0.10.1" });
+  const server = new McpServer({ name: "doppel", version: "0.10.2" });
 
   // Warn if the connected extension's version drifts from this server's (the two
   // share a wire protocol). Keep EXTENSION_VERSION in lockstep with the manifest.
@@ -177,7 +178,7 @@ async function main() {
     "doppel_snapshot",
     {
       description:
-        "Capture a structured accessibility snapshot of the current page. Elements are tagged with a [ref] for doppel_click/doppel_type; a [ref] stays with its element until the page navigates and is never reused. Includes iframes, and elements that are clickable without an accessible role (shown as `clickable`). Waits for an in-flight navigation and the page's data loads first. An open modal is always announced at the top with its controls. Fast: no screenshot. On dense pages (search results, shopping) use interactive:true and/or grep to cut noise, and offset to page through results.",
+        "Capture a structured accessibility snapshot of the current page. Elements are tagged with a [ref] for doppel_click/doppel_type; a [ref] stays with its element until the page navigates and is never reused. Includes iframes, and elements that are clickable without an accessible role (shown as `clickable`). Waits for an in-flight navigation and the page's data loads first. An open modal is always announced at the top with its controls. Fast: no screenshot. A whole-page snapshot cuts long text and long option lists; grep or within prints them in full. After an action you already get what changed, so take a new snapshot only when you need the rest of the page. On dense pages (search results, shopping) use interactive:true and/or grep to cut noise, and offset to page through results.",
       inputSchema: {
         interactive: z
           .boolean()
@@ -218,7 +219,7 @@ async function main() {
         ref: z.number().int().optional().describe("The [ref] of the element to scroll into view."),
         to: z.enum(["down", "up", "bottom", "top"]).optional().describe("Scroll the page itself instead of to an element."),
         pages: z.number().positive().max(100).optional().describe("With down/up: how many screenfuls. Default 1."),
-        includeSnapshot: z.boolean().optional().describe("Return a fresh snapshot after scrolling. Default true."),
+        includeSnapshot: z.boolean().optional().describe(CHANGES),
       },
     },
     async ({ ref, to, pages, includeSnapshot }) => {
@@ -247,7 +248,7 @@ async function main() {
         "Click an element by its [ref] from the latest snapshot. Waits until it's actionable, then uses trusted native input. If you already know several actions from this snapshot, prefer doppel_batch to run them in one call.",
       inputSchema: {
         ref: z.number().int().describe("The [ref] number from a snapshot"),
-        includeSnapshot: z.boolean().optional().describe("Return a fresh snapshot after clicking. Default true."),
+        includeSnapshot: z.boolean().optional().describe(CHANGES),
       },
     },
     async ({ ref, includeSnapshot }) => {
@@ -272,7 +273,7 @@ async function main() {
         ref: z.number().int().describe("The [ref] of the input/textarea from a snapshot"),
         text: z.string().describe("The text to type"),
         replace: z.boolean().optional().describe("Replace the field's current content instead of adding to it. Default false."),
-        includeSnapshot: z.boolean().optional().describe("Return a fresh snapshot after typing. Default true."),
+        includeSnapshot: z.boolean().optional().describe(CHANGES),
       },
     },
     async ({ ref, text, replace, includeSnapshot }) => {
@@ -292,7 +293,7 @@ async function main() {
         path: z
           .union([z.string(), z.array(z.string()).min(1)])
           .describe("Absolute path to a local file (must be under Downloads/Documents/Desktop/Pictures/temp or $DOPPEL_UPLOAD_DIRS), or an array for a multi-file input."),
-        includeSnapshot: z.boolean().optional().describe("Return a fresh snapshot after uploading. Default true."),
+        includeSnapshot: z.boolean().optional().describe(CHANGES),
       },
     },
     async ({ ref, path, includeSnapshot }) => {
@@ -314,7 +315,7 @@ async function main() {
         "Press a key or chord via trusted native input into the focused element: a special key (Enter, Tab, Backspace, Delete, Escape, ArrowUp/Down/Left/Right, PageUp/PageDown, Home, End, Space), a single character (a, O, 7, /), or either with modifiers (Shift+Tab, Control+a, Alt+ArrowDown).",
       inputSchema: {
         key: z.string().describe("Key or chord, e.g. Enter, Shift+Tab, Control+a, O"),
-        includeSnapshot: z.boolean().optional().describe("Return a fresh snapshot after the keypress. Default true."),
+        includeSnapshot: z.boolean().optional().describe(CHANGES),
       },
     },
     async ({ key, includeSnapshot }) => {
@@ -333,7 +334,7 @@ async function main() {
       inputSchema: {
         accept: z.boolean().describe("true = OK / Leave, false = Cancel / Stay."),
         promptText: z.string().optional().describe("Text to enter before accepting a prompt dialog."),
-        includeSnapshot: z.boolean().optional().describe("Return a fresh snapshot afterwards. Default true."),
+        includeSnapshot: z.boolean().optional().describe(CHANGES),
       },
     },
     async ({ accept, promptText, includeSnapshot }) => {
@@ -460,7 +461,7 @@ async function main() {
       description: "Hover the mouse over an element by its [ref] (reveals menus/tooltips). Waits until it's actionable.",
       inputSchema: {
         ref: z.number().int().describe("The [ref] from a snapshot"),
-        includeSnapshot: z.boolean().optional().describe("Return a fresh snapshot after hovering. Default true."),
+        includeSnapshot: z.boolean().optional().describe(CHANGES),
       },
     },
     async ({ ref, includeSnapshot }) => {
@@ -478,7 +479,7 @@ async function main() {
         text: z.string().optional().describe("Text to wait for (case-insensitive substring)."),
         timeMs: z.number().int().optional().describe("Or wait a fixed number of milliseconds (max 60000)."),
         timeoutMs: z.number().int().optional().describe("Max wait when using 'text' (default 10000)."),
-        includeSnapshot: z.boolean().optional().describe("Return a snapshot after waiting. Default true."),
+        includeSnapshot: z.boolean().optional().describe(CHANGES),
       },
     },
     async ({ text, timeMs, timeoutMs, includeSnapshot }) => {
@@ -537,7 +538,7 @@ async function main() {
           .min(1)
           .max(50)
           .describe("Ordered list of actions."),
-        includeSnapshot: z.boolean().optional().describe("Return a snapshot after the batch. Default true."),
+        includeSnapshot: z.boolean().optional().describe(CHANGES),
       },
     },
     async ({ ops, includeSnapshot }) => {

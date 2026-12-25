@@ -10,6 +10,11 @@ locally, nothing leaves your machine.
 
 ## What's new
 
+**0.10.2**
+
+- A whole-page snapshot cuts long text and folds long option lists. `grep` and `within` print
+  them in full.
+
 **0.10.1**
 
 - `<select>` options are chosen from an isolated world, apart from the page's own JavaScript.

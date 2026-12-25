@@ -3,6 +3,10 @@
 Doppel = the `doppel-mcp` server (npm) + the Doppel browser extension (Chrome Web Store).
 Ship the two together; they share a wire protocol and a version number.
 
+## 0.10.2
+- A whole-page snapshot cuts long text and folds long option lists. `grep` and `within` print
+  them in full.
+
 ## 0.10.1
 - `<select>` options are chosen from an isolated world, apart from the page's own JavaScript.
   Update the extension with the server.

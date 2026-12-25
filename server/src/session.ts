@@ -93,6 +93,9 @@ const GROUPING = new Set([
 const TEXT_ROLES = new Set(["StaticText", "text", "LineBreak", "caption"]);
 const DEFAULT_SNAPSHOT_LIMIT = 500;
 const MAX_QUERY = 60; // longest link query string printed without urls:true
+const MAX_TEXT = 160;         // longest text printed in a whole-page look
+const MAX_TEXT_CHANGED = 600; // and in a report of changes, where it is what the caller came for
+const MAX_OPTIONS = 12;       // longest option list printed in full
 const FRAME_MS = 24; // ~1.5 frames; poll cadence for the actionability loop
 const EAGER_BODY_CAP = 262144; // 256KB: max size to eagerly cache an XHR/Fetch response body
 
@@ -235,6 +238,7 @@ interface RenderItem {
   flags: string;
   value: string;
   url?: string;
+  note?: string; // printed in place of the element, for lines that stand for several
 }
 
 function axText(v: AXValue | undefined): string {
@@ -423,9 +427,13 @@ export function buildSnapshotTree(
   items = dedupText(items);
 
   const printedUrl = new Map<string, number>(); // url -> the [ref] whose line shows it
+  const narrowed = !!opts.grep || !!opts.withinNode || !!opts.withinRole;
+  let maxText = narrowed ? Infinity : MAX_TEXT;
   const render = (it: RenderItem): string => {
     const indent = "  ".repeat(it.depth);
-    const nm = it.name ? ` ${JSON.stringify(it.name)}` : "";
+    if (it.note) return indent + it.note;
+    const cut = it.name.length > maxText;
+    const nm = !it.name ? "" : cut ? ` ${JSON.stringify(it.name.slice(0, maxText).trimEnd() + "…")} (+${it.name.length - maxText} chars)` : ` ${JSON.stringify(it.name)}`;
     const rf = it.ref != null ? ` [${it.ref}]` : "";
     const vl = it.value ? ` value=${JSON.stringify(it.value)}` : "";
     let ul = "";
@@ -456,7 +464,9 @@ export function buildSnapshotTree(
 
   if (opts.onSeen) {
     giveKeys(items);
+    maxText = MAX_TEXT_CHANGED;
     const changes = opts.since ? changesSince(opts.since, items, render) : null;
+    maxText = MAX_TEXT;
     const whole = changes == null ? 0 : items.reduce((n, it) => n + it.depth * 2 + it.name.length + it.role.length + it.value.length + 12, 0);
     const brief = changes != null && changes.length < Math.max(400, whole * 0.6);
     opts.onSeen(new SeenPage(items), brief);
@@ -483,6 +493,7 @@ export function buildSnapshotTree(
     kept = items.filter((_, i) => include[i]);
   }
 
+  if (!narrowed) kept = foldOptions(kept);
   const total = kept.length;
   if (total === 0) {
     return banner + (opts.grep ? `(no elements match grep ${JSON.stringify(opts.grep)})` : "(no actionable elements found)");
@@ -540,6 +551,29 @@ export class SeenPage {
   }
 }
 
+// A year or country list is hundreds of lines the caller rarely wants to read. Show how it
+// starts, what is chosen, and how it ends. `only` limits folding to those items.
+function foldOptions(items: RenderItem[], only?: Set<RenderItem>): RenderItem[] {
+  const out: RenderItem[] = [];
+  for (let i = 0; i < items.length; ) {
+    let end = i;
+    while (end < items.length && items[end].role === "option" && items[end].depth === items[i].depth && (!only || only.has(items[end]))) end++;
+    const run = items.slice(i, end);
+    if (run.length <= MAX_OPTIONS) {
+      out.push(...(run.length ? run : [items[i]]));
+      i = Math.max(end, i + 1);
+      continue;
+    }
+    const middle = run.slice(3, -1);
+    const chosen = middle.filter((it) => /\b(selected|focused|checked)\b/.test(it.flags));
+    out.push(...run.slice(0, 3), ...chosen);
+    out.push({ ...run[3], key: "", ref: undefined, note: `(${middle.length - chosen.length} more options; doppel_snapshot grep finds one)` });
+    out.push(run[run.length - 1]);
+    i = end;
+  }
+  return out;
+}
+
 const MAX_GONE = 25; // removed lines listed one by one
 
 function changesSince(old: SeenPage, items: RenderItem[], render: (it: RenderItem) => string): string {
@@ -582,7 +616,13 @@ function changesSince(old: SeenPage, items: RenderItem[], render: (it: RenderIte
     }
     path[it.depth] = i;
   });
-  const out = items.flatMap((it, i) => (keep[i] ? [`${mark[i] || " "} ${render(it)}${note[i] ?? ""}`] : []));
+  const added = new Set(items.filter((_, i) => mark[i] === "+"));
+  const shown = foldOptions(items.filter((_, i) => keep[i]), added);
+  const at = new Map(items.map((it, i) => [it, i]));
+  const out = shown.map((it) => {
+    const i = at.get(it);
+    return i == null ? `+ ${render(it)}` : `${mark[i] || " "} ${render(it)}${note[i] ?? ""}`;
+  });
 
   // A section that went is one line, with how much was in it.
   const inside = new Map<string, number>();
