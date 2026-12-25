@@ -1,0 +1,68 @@
+# Every push is tested. A push to main also publishes doppel-mcp to npm, if
+# server/package.json holds a version npm does not have yet.
+#
+# npm trusts this repository and this file name (trusted publishing), so there is no
+# npm token. Renaming the file means updating the setting on npmjs.com.
+#
+# The Chrome extension is released separately. When a version needs a newer extension,
+# wait until that is live in the Web Store before pushing to main.
+name: Test and publish
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: server
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        scale: ["1", "1.25"]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+        env:
+          RIG_SCALE: ${{ matrix.scale }}
+
+  publish:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency: npm-publish
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - run: npm ci
+      - name: Publish if the version is new
+        run: |
+          version=$(node -p "require('./package.json').version")
+          published=$(npm view doppel-mcp versions --json)
+          if jq -e --arg v "$version" 'flatten | index($v)' <<<"$published" > /dev/null; then
+            echo "doppel-mcp $version is already on npm; nothing to publish."
+          else
+            npm publish
+          fi

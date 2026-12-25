@@ -5,6 +5,11 @@
   "description": "Fast, stealthy browser-automation MCP server that drives your real Chrome/Edge profile over CDP via a companion extension.",
   "license": "MIT",
   "mcpName": "io.github.Samrj12/doppel",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Samrj12/doppel.git",
+    "directory": "server"
+  },
   "homepage": "https://samrj12.github.io/doppel-bridge/",
   "keywords": [
     "mcp",
