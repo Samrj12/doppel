@@ -10,6 +10,10 @@ locally, nothing leaves your machine.
 
 ## What's new
 
+**0.10.5**
+- A page that is left while it is being read is read again, so the answer is always the page
+  that is there now.
+
 **0.10.4**
 
 - The first look at a long page is what is on screen, then the headings and controls further
