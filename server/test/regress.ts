@@ -291,6 +291,35 @@ const CASES: Case[] = [
   }],
   ["button whose own text field lies over it", async (c) =>
     eq(await c.click(await c.open(`<div style="position:relative;width:170px;height:36px" onclick="got('menu')"><button aria-label="Passengers 1 Adult" style="position:absolute;inset:0;width:100%"></button><input type=text readonly tabindex=-1 value="1 Adult" style="position:absolute;inset:0;width:100%;box-sizing:border-box"></div>`), "button"), "GOT menu")],
+  ["what covers a target is described, and its refs work", async (c) => {
+    // No dialog role anywhere: the popup is plain divs, as many newsletter popups are.
+    const s = await c.open(`<main><button onclick="got('buy')">Buy</button></main><div id=pop><div style="position:fixed;inset:0;background:#0008"><div style="background:#fff;margin:60px;padding:20px"><h2>Get 10% off</h2><input aria-label=Email><button>Sign up</button><span style="cursor:pointer" onclick="pop.remove()">No thanks</span></div></div></div>`);
+    const e = await c.d.click(c.ref(s, "Buy")).then(() => null, (x: Error) => x.message);
+    check(e?.includes("Get 10% off") && e.includes('textbox "Email"') && e.includes('button "Sign up"') && e.includes("No thanks"), String(e));
+    check(!e!.includes('"Buy"'), "listed the page behind the popup");
+    await c.d.click(c.ref(e!, '"No thanks"'));
+    eq(await c.click(s, "Buy"), "GOT buy");
+  }],
+  ["an open dialog is reported quickly, with its controls", async (c) => {
+    const s = await c.open(`<button onclick="got('buy')">Buy</button><button onclick="d.showModal()">Open</button><dialog id=d aria-label="Keep your seat?"><p>Your time is running out</p><button onclick="d.close();got('kept')">Keep it</button><button>Leave</button></dialog>`);
+    await c.d.click(c.ref(s, "Open"));
+    const t0 = Date.now();
+    const e = await c.d.click(c.ref(s, "Buy")).then(() => null, (x: Error) => x.message);
+    check(Date.now() - t0 < 3000, `took ${Date.now() - t0}ms`);
+    check(e?.includes('covered by dialog "Keep your seat?"') && e.includes('button "Keep it"') && e.includes('button "Leave"'), String(e));
+    await c.d.click(c.ref(e!, '"Keep it"'));
+    eq(await c.click(s, "Buy"), "GOT kept, GOT buy");
+  }],
+  ["a cover above an iframe is described too", async (c) => {
+    await c.open(`<iframe src="${c.url("/mid2", "other.test")}" width=500 height=200></iframe><div style="position:fixed;inset:0;background:#fff"><button onclick="this.parentNode.remove()">Accept cookies</button></div>`);
+    check(await until(async () => (await c.d.snapshot()).includes("Under")), "iframe never appeared");
+    const e = await c.d.click(c.ref(await c.d.snapshot(), "Under")).then(() => null, (x: Error) => x.message);
+    check(e?.includes('button "Accept cookies"') && !e.includes("Under"), String(e));
+  }],
+  ["a cover that goes away by itself is waited out", async (c) => {
+    const s = await c.open(`<button onclick="got(1)">Go</button><div id=sp style="position:fixed;inset:0;background:#fffc">Loading</div><script>setTimeout(()=>sp.remove(),2000)</script>`);
+    eq(await c.click(s, "Go"), "GOT 1");
+  }],
   ["full-screen link over the page is refused", async (c) => {
     const s = await c.open(`<div id=app><button onclick="got(1)">Buy</button><a href="#ad" onclick="got('ad')" style="position:fixed;inset:0">&nbsp;</a></div>`);
     await fails(c.d.click(c.ref(s, "Buy")), "covered by <a>");

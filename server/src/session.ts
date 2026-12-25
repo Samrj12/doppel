@@ -526,6 +526,8 @@ process.once("exit", () => {
   for (const d of uploadDirs) rmSync(d, { recursive: true, force: true });
 });
 
+const DIALOG_WAIT_MS = 1200;    // how long a dialog may cover a target before we report it
+const MAX_LAYER_CONTROLS = 12;
 const FRAME_READ_CAP_MS = 5000; // max wait for one cross-site iframe, so a hung one can't stall the page
 const SETTLE_CAP_MS = 1000;     // max wait for a page to stop adding to itself
 const QUIET_MS = 120;           // how long it must have stopped for
@@ -1354,6 +1356,8 @@ export class TabSession {
     let owned: Owned | null = null;
     let lookedForStandIns = false;
     let centred = false;
+    let onTop: { node: NodeRef; beside: number } | null = null; // what covered the target last
+    let dialogSince = 0;
     let idle = 0;
     const adoptStandIns = async (own: Owned): Promise<boolean> => {
       if (lookedForStandIns) return false;
@@ -1457,14 +1461,27 @@ export class TabSession {
           }
         }
         reason = `covered by ${blocker.label}`;
+        // The target as the covering frame sees it: itself, or the <iframe> it is inside.
+        const beside = cover.sid === sid ? id : sample.path.find((l) => l.sid === cover!.sid)?.owner;
+        onTop = beside != null ? { node: { id: blocker.dialog ?? cover.id, sid: cover.sid }, beside } : null;
+        // Other covers may be on their way out (a spinner, a closing menu). An open dialog
+        // stays until someone answers it, so there is no point waiting out the clock.
+        if (blocker.dialog) {
+          dialogSince ||= Date.now();
+          if (Date.now() - dialogSince > DIALOG_WAIT_MS) break;
+        } else {
+          dialogSince = 0;
+        }
       } else {
         reason = "covered";
+        onTop = null;
       }
       prev = sample;
       idle++;
       await delay(Math.min(300, 60 * 1.5 ** (idle - 1))); // capped backoff while non-actionable
     }
-    throw new Error(`element not actionable within ${timeoutMs}ms (${reason})`);
+    const help = reason.startsWith("covered by") && onTop ? await this.whatIsOnTop(onTop.node, onTop.beside).catch(() => "") : "";
+    throw new Error(`element not actionable (${reason})${help}`);
   }
 
   // Scroll so the element sits mid-screen. Chrome only scrolls what is out of view, so ask
@@ -1478,6 +1495,21 @@ export class TabSession {
 
   private async isProxy(cover: NodeRef, target: NodeRef, vp: Viewport): Promise<boolean> {
     return (await this.domIndex(target.sid, 15000))?.isProxy(cover.id, target.id, vp) ?? false;
+  }
+
+  // Describe the layer covering a target, with refs for its controls, so the caller can
+  // decide whether it needs an answer or just closing. Doppel never closes it by itself.
+  private async whatIsOnTop(cover: NodeRef, beside: number): Promise<string> {
+    const layer = (await this.domIndex(cover.sid, 15000))?.layerOf(cover.id, beside);
+    if (!layer) return "";
+    const nodes = await this.readPage();
+    const refOf = (n: AXNode) => this.refOf(n);
+    const inside = buildSnapshotTree(nodes, { interactive: true, withinNode: { id: layer.id, sid: cover.sid }, limit: 200 }, refOf);
+    const controls = inside.split("\n").filter((l) => /^\s*\S+.*\[\d+\]/.test(l) && !l.startsWith("modal open:")).map((l) => l.trim());
+    const text = layer.text ? `\nOn top: ${JSON.stringify(layer.text)}` : "";
+    if (!controls.length) return `${text}\nIt has no controls to use. Try Escape, or doppel_screenshot to see it.`;
+    const more = controls.length > MAX_LAYER_CONTROLS ? `\n  (${controls.length - MAX_LAYER_CONTROLS} more; doppel_snapshot shows all)` : "";
+    return `${text}\n${controls.slice(0, MAX_LAYER_CONTROLS).map((l) => `  ${l}`).join("\n")}${more}\nAnswer or close it, whichever fits the task, then try again.`;
   }
 
   private async standIns(n: NodeRef): Promise<{ aim: number; nodes: Set<number> } | null> {
@@ -1508,7 +1540,7 @@ export class TabSession {
     cover: NodeRef,
     target: NodeRef,
     slottedText: Set<number>
-  ): Promise<{ label: string; clickable: boolean; dialog?: boolean; sameElement?: boolean }> {
+  ): Promise<{ label: string; clickable: boolean; dialog?: number; sameElement?: boolean }> {
     const path = (n: NodeRef) =>
       this.cdp<{ nodes?: AXNode[] }>("Accessibility.getPartialAXTree", { backendNodeId: n.id, fetchRelatives: true }, 5000, n.sid).then((r) => r.nodes ?? [], () => []);
     const [node, ax, own] = await Promise.all([this.describe(cover, 1), path(cover), path(target)]);
@@ -1518,7 +1550,7 @@ export class TabSession {
     const dlg = ax.find((n) => !n.ignored && (axText(n.role) === "dialog" || axText(n.role) === "alertdialog"));
     if (dlg && !(cover.sid === target.sid && own.some((n) => n.backendDOMNodeId === dlg.backendDOMNodeId))) {
       const nm = axText(dlg.name).trim();
-      return { label: `${axText(dlg.role)}${nm ? ` ${JSON.stringify(nm)}` : ""}`, clickable: false, dialog: true };
+      return { label: `${axText(dlg.role)}${nm ? ` ${JSON.stringify(nm)}` : ""}`, clickable: false, dialog: dlg.backendDOMNodeId ?? cover.id };
     }
     if (!node?.nodeName) return { label: "another element", clickable: false };
     const attrs = attrMap(node.attributes);

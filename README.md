@@ -52,7 +52,8 @@ element until the page navigates, and its number is never reused.
 **Acting.** Before a click, Doppel checks that the element is visible, has stopped moving,
 is enabled, and that the pixel it will click belongs to it: the element, its contents, its
 `<label>`, or the content it is stretched over. Then it sends trusted native input. If
-something covers the element, the error names it.
+something covers the element, the error says what it is and lists its controls, so the
+agent can answer or close it.
 
 **Waiting.** Navigation, page data, new tabs and dialogs are followed through browser
 events. The post-action snapshot waits for the new page to be ready.

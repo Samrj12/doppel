@@ -209,6 +209,18 @@ export class DomIndex {
     return !!o && !!n && n[0] >= o[0] - SLACK && n[1] >= o[1] - SLACK && n[0] + n[2] <= o[0] + o[2] + SLACK && n[1] + n[3] <= o[1] + o[3] + SLACK;
   }
 
+  // The layer `cover` belongs to: the largest element around it that does not also hold
+  // `target`. For a popup that is the popup as a whole, however deep the pixel hit is.
+  layerOf(cover: number, target: number): { id: number; text: string } | null {
+    const t = this.at.get(target);
+    let top = this.at.get(cover);
+    if (t == null || top == null || this.within(t, top)) return null;
+    for (let p = this.parent[top]; p >= 0 && !this.within(t, p); p = this.parent[p]) top = p;
+    const entry: Clickable = { id: this.ids[top], name: "", ancestors: [] };
+    this.nameAll([entry]);
+    return { id: entry.id, text: entry.name };
+  }
+
   // Is `cover` part of something pinned to the screen (a sticky header, a cookie bar) that
   // `target` is not in? Scrolling moves the target out from under it, unless it fills the
   // screen.

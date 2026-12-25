@@ -3,6 +3,11 @@
 Doppel = the `doppel-mcp` server (npm) + the Doppel browser extension (Chrome Web Store).
 Ship the two together; they share a wire protocol and a version number.
 
+## 0.9.3
+- When something covers a target, the error says what it is and lists its controls with
+  refs, whether or not the page marked it as a dialog. The agent decides whether to answer
+  or close it. An open dialog is reported after about a second instead of five.
+
 ## 0.9.2
 - A target under a sticky header or a fixed bar is scrolled clear of it and clicked.
 - A button that its own text field lies over (a passenger or date picker) is clicked.

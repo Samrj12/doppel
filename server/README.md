@@ -10,6 +10,12 @@ locally, nothing leaves your machine.
 
 ## What's new
 
+**0.9.3**
+
+- When something covers a target, the error says what it is and lists its controls with
+  refs, whether or not the page marked it as a dialog. The agent decides whether to answer
+  or close it. An open dialog is reported after about a second instead of five.
+
 **0.9.2**
 
 - A target under a sticky header or a fixed bar is scrolled clear of it and clicked.
