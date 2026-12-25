@@ -38,7 +38,8 @@ Doppel is a **local** tool. Two boundaries matter:
 - **`Runtime.evaluate` off by default.** Arbitrary page JS is not in the allowlist; it
   runs only when the user opts into "diagnostics" in the extension options.
 - **One fixed page function.** Choosing a `<select>` option runs a function that is
-  hard-coded in the extension. A caller supplies which option, never code.
+  hard-coded in the extension. A caller supplies which option, never code. It runs in an
+  isolated world, apart from the page's own JavaScript.
 - **Child sessions are iframes only.** `Target.setAutoAttach` always runs with parameters
   fixed in the extension: iframes of the tab being driven, never other targets.
 - **Fixed reload parameters.** `Page.reload` is forwarded with `ignoreCache` only.

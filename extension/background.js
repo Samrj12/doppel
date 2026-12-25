@@ -690,9 +690,30 @@ const SELECT_OPTION_FN = `function () {
   select.dispatchEvent(new Event("change", { bubbles: true }));
   return "";
 }`;
+// The function runs in a world of its own: same DOM, but none of the page's JavaScript,
+// so the page's changes to built-in functions do not apply to it.
+const WORLD = "doppel";
+async function resolveIsolated(tabId, backendNodeId, sessionId) {
+  const { frameTree } = await command(tabId, "Page.getFrameTree", {}, sessionId);
+  const frames = [];
+  const walk = (t) => {
+    frames.push(t.frame.id);
+    (t.childFrames || []).forEach(walk);
+  };
+  walk(frameTree);
+  // A node resolves only in a world of its own frame. Asking again for a world of the same
+  // name returns the existing one.
+  for (const frameId of frames) {
+    const world = await command(tabId, "Page.createIsolatedWorld", { frameId, worldName: WORLD }, sessionId).catch(() => null);
+    if (!world) continue; // the frame went away
+    const r = await command(tabId, "DOM.resolveNode", { backendNodeId, executionContextId: world.executionContextId }, sessionId).catch(() => null);
+    if (r && r.object && r.object.objectId) return r.object;
+  }
+  throw new Error("this option is no longer on the page");
+}
 async function selectOption(tabId, backendNodeId, sessionId) {
   if (!attached.has(tabId)) return notAttached(tabId);
-  const { object } = await command(tabId, "DOM.resolveNode", { backendNodeId }, sessionId);
+  const object = await resolveIsolated(tabId, backendNodeId, sessionId);
   const r = await command(
     tabId,
     "Runtime.callFunctionOn",

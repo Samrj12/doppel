@@ -10,6 +10,11 @@ locally, nothing leaves your machine.
 
 ## What's new
 
+**0.10.1**
+
+- `<select>` options are chosen from an isolated world, apart from the page's own JavaScript.
+  Update the extension with the server.
+
 **0.10.0**
 
 - After an action, the result is what changed on the page (`+` new, `~` changed, `-` gone)

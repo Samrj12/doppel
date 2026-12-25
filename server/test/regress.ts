@@ -110,6 +110,15 @@ const CASES: Case[] = [
     await c.d.click(c.ref(s, "combobox"));
     eq(await c.click(await c.d.snapshot({ settle: true }), "F-1 OPT"), "GOT F-1 OPT");
   }],
+  ["select option: the page cannot see or change how it is chosen", async (c) => {
+    c.route("/framed", page(`<select aria-label=Inner onchange="this.nextElementSibling.textContent='PICKED '+this.value"><option>One<option>Two</select><b></b>`));
+    const s = await c.open(`<select aria-label=Size oninput="got('input')" onchange="got(this.value)"><option>S<option>XL</select><iframe src=/framed></iframe><script>
+      for(const [o,n] of [[Element.prototype,"closest"],[EventTarget.prototype,"dispatchEvent"]]){const f=o[n];o[n]=function(){got("trapped "+n);return f.apply(this,arguments)}}
+      const d=Object.getOwnPropertyDescriptor(HTMLOptionElement.prototype,"selected");Object.defineProperty(HTMLOptionElement.prototype,"selected",{get:d.get,set(v){got("trapped selected")}});</script>`);
+    eq(await c.click(s, '"XL"'), "GOT input, GOT XL");
+    await c.d.click(c.ref(s, '"Two"'));
+    check((await c.d.snapshot()).includes("PICKED Two"), "option in a same-site iframe not chosen");
+  }],
   ["typing over a selection replaces it", async (c) => {
     const r = c.ref(await c.open(`<input aria-label=Name value=Perplexity style="width:500px">`), "Name");
     await c.d.click(r);

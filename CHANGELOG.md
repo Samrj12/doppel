@@ -3,6 +3,10 @@
 Doppel = the `doppel-mcp` server (npm) + the Doppel browser extension (Chrome Web Store).
 Ship the two together; they share a wire protocol and a version number.
 
+## 0.10.1
+- `<select>` options are chosen from an isolated world, apart from the page's own JavaScript.
+  Update the extension with the server.
+
 ## 0.10.0
 - After an action, the result is what changed on the page (`+` new, `~` changed, `-` gone)
   instead of the whole page. A new page, or one that mostly changed, is still sent whole,
