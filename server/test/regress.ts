@@ -214,6 +214,23 @@ const CASES: Case[] = [
     await c.d.click(c.ref(await c.open(`<a href=/late>Go</a>`), "Go"));
     c.ref(await c.d.snapshot(), "Late");
   }],
+  ["a page that is left while being read is read again", async (c) => {
+    c.route("/next", page("<button>Next</button>"));
+    await c.open("<button>Before</button>");
+    // Leave the page once its content was read, but before Doppel has the answer.
+    const { bridge } = c, cdp = bridge.cdp;
+    bridge.cdp = async (...a: any[]): Promise<any> => {
+      const r = await (cdp as any).apply(bridge, a);
+      if (a[0] === "Accessibility.getFullAXTree" && bridge.cdp !== cdp) {
+        bridge.cdp = cdp;
+        const loaded = new Promise((r) => bridge.on("cdpEvent", (m: any) => m.method === "Page.loadEventFired" && r(0)));
+        await c.eval("setTimeout(() => { location.href = '/next' })");
+        await loaded;
+      }
+      return r;
+    };
+    c.ref(await c.d.snapshot(), "Next");
+  }],
   ["snapshot after an action waits for controls that appear one by one", async (c) => {
     const s = await c.open(`<button onclick="let n=0;const t=setInterval(()=>{document.body.insertAdjacentHTML('beforeend','<button>Late '+ ++n+'</button>');if(n===7)clearInterval(t)},70)">Load</button>`);
     await c.d.click(c.ref(s, "Load"));

@@ -1029,7 +1029,7 @@ export class TabSession {
       }
       case "Page.frameRequestedNavigation": {
         // Renderer-side: emitted while the click/key event is being handled, so it is
-        // already here when the input is acknowledged (the browser's start event may not be).
+        // normally here when the input is acknowledged (the browser's start event may not be).
         if (!this.isMainFrame(p.frameId)) break;
         if (p.disposition === "newTab" || p.disposition === "newWindow") {
           // A link opened into a new tab by the browser (e.g. a modifier click).
@@ -1300,6 +1300,7 @@ export class TabSession {
       const withinRole = typeof opts.within === "string" ? opts.within : undefined;
       const withinNode = typeof opts.within === "number" ? this.requireRef(opts.within).node : undefined;
 
+      const giveUp = Date.now() + LOAD_CAP_MS;
       const read = async (): Promise<{ nodes: AXNode[]; settling: boolean }> => {
         // Never read a half-navigated page: wait out an in-flight main-frame navigation
         // and the page's own data fetches (both event-driven, capped).
@@ -1316,10 +1317,14 @@ export class TabSession {
           this.assertNoDialog();
           growing = await this.stillGrowing();
         }
+        const [nav, doc] = [this.navSeq, this.docGen];
         let nodes = await this.readPage();
         // A dialog that was open before a click or key press may be fading out because of it.
         const dialog = opts.settle && this.mayHaveClosed ? nodes.find(isModal) : undefined;
         if (dialog?.backendDOMNodeId != null && this.seen?.page.at.has(axKey(dialog)) && (await this.goesAway(dialog))) nodes = await this.readPage();
+        // Only a page that stayed put while it was read is the current one. This covers a
+        // navigation announced just after the click that caused it was acknowledged.
+        if (!stillBusy && (this.navSeq !== nav || this.docGen !== doc) && Date.now() < giveUp) return read();
         this.mayHaveClosed = false;
         return { nodes, settling: stillBusy || growing };
       };
