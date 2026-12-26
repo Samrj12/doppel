@@ -13,6 +13,8 @@ locally, nothing leaves your machine.
 **0.10.5**
 - A page that is left while it is being read is read again, so the answer is always the page
   that is there now.
+- Text typed into a cross-site iframe arrives when it is the first thing done on the page.
+- `doppel_type` reports an error when nothing had focus to take the text.
 
 **0.10.4**
 

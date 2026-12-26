@@ -868,6 +868,7 @@ export class TabSession {
   private mainFrameId: string | null = null;
   private docGen = 0; // bumps on every main-frame cross-document commit
   private loadedGen = 0; // docGen whose load event has fired
+  private pageFocused = false; // the pointer has been on this page
   private navRequested = false; // the page asked for a main-frame navigation; the browser hasn't started it yet
   private navPending = false; // a main-frame cross-document navigation started but has not committed
   private navSeq = 0; // bumps when a main-frame cross-document navigation starts
@@ -903,6 +904,7 @@ export class TabSession {
     this.refByNode.clear();
     this.runtimeConsole = false;
     this.navRequested = this.navPending = false;
+    this.pageFocused = false;
     this.dialog = null;
     if (this.onCdpEvt) {
       this.bridge.off("cdpEvent", this.onCdpEvt);
@@ -1046,6 +1048,7 @@ export class TabSession {
         if (frame.parentId) break;
         this.mainFrameId = frame.id;
         this.docGen++;
+        this.pageFocused = false;
         this.refs.clear();
         this.refByNode.clear();
         this.uploads.clear();
@@ -1931,7 +1934,16 @@ export class TabSession {
 
   // mouseMoved -> mousePressed -> mouseReleased, sent together: CDP runs them in order,
   // so they cost one round trip instead of three.
+  // The first input on a page marks it focused in every process that draws a part of it,
+  // and a process whose frame has no focus yet then hands focus to the top page. Bring the
+  // pointer over the page first, so that is done before a field in an iframe takes focus.
+  private async enterPage(p: ActPoint): Promise<void> {
+    if (p.sid !== undefined && !this.pageFocused) await this.inputOrDialog(this.cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: p.x, y: p.y }, 12000));
+    this.pageFocused = true;
+  }
+
   private async dispatchClick(p: ActPoint, modifiers = 0): Promise<void> {
+    await this.enterPage(p);
     const { x, y } = p.at;
     this.capture.bumpAction(); // new correlation window: requests from this click/type get tagged
     // The FIRST input to a freshly-opened background tab can stall (render-throttle
@@ -1999,6 +2011,7 @@ export class TabSession {
     const target = this.requireRef(ref);
     return this.withBusy(async () => {
       let field = await this.fieldState(target.node);
+      const hadFocus = field.focused;
       if (!field.focused) {
         const p = await this.waitActionable(target);
         if (p.keyboard) throw new Error(`ref ${ref} is a ${target.role} that does not take typing; click it instead`);
@@ -2019,9 +2032,27 @@ export class TabSession {
       if (text) {
         await this.inputOrDialog(this.cdp("Input.insertText", { text }, 12000));
         this.typedInto = target;
+        // Text goes to whatever has focus. If that is nothing, it went nowhere.
+        if (!hadFocus && !this.dialog && !this.navRequested && !this.pageLoading() && (await this.fieldState(target.node)).value === field.value && (await this.nothingFocused()))
+          throw new Error(`ref ${ref} did not keep focus, so nothing was typed; try again`);
       }
       return { typed: [...text].length };
     });
+  }
+
+  // Whether no element has focus, in the page or any iframe. Chrome marks a document
+  // focused either way; that only counts if the document itself is what is being edited.
+  private async nothingFocused(): Promise<boolean> {
+    const nodes = await this.readPage(true).catch(() => null);
+    const focused = nodes?.filter((n) => axProp(n, "focused") === true);
+    if (!focused || focused.some((n) => axText(n.role) !== "RootWebArea")) return false;
+    const editable = await Promise.all(
+      focused.map(async (n) => {
+        const r = await this.cdp<{ nodes?: AXNode[] }>("Accessibility.getPartialAXTree", { backendNodeId: n.backendDOMNodeId, fetchRelatives: false }, 5000, n.sid).catch(() => null);
+        return !r?.nodes?.[0] || axProp(r.nodes[0], "editable") != null;
+      })
+    );
+    return !editable.includes(true);
   }
 
   private async fieldState(n: NodeRef): Promise<{ focused: boolean; value: string }> {
@@ -2164,8 +2195,10 @@ export class TabSession {
     this.assertNoDialog();
     const target = this.requireRef(ref);
     return this.withBusy(async () => {
-      const { x, y, at, sid, keyboard } = await this.waitActionable(target);
-      if (keyboard) throw new Error("this control has no visible area to hover");
+      const p = await this.waitActionable(target);
+      const { x, y, at, sid } = p;
+      if (p.keyboard) throw new Error("this control has no visible area to hover");
+      await this.enterPage(p);
       await this.cdp("Input.dispatchMouseEvent", { type: "mouseMoved", ...at }, 12000, sid);
       return { hovered: ref, x, y };
     });

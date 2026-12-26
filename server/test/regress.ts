@@ -518,6 +518,32 @@ const CASES: Case[] = [
     const now = await c.d.snapshot({ grep: "Field|Main" });
     for (const v of ["a1a2", "b1b2", "c1c2", "m1m2"]) check(now.includes(`value="${v}"`), now);
   }],
+  ["typing says so when nothing kept focus", async (c) => {
+    const s = await c.open(`<input aria-label=Shy onclick="this.blur();getSelection().removeAllRanges()"><input aria-label=Code maxlength=2 oninput="if(this.value.length==2)this.blur()"><div role=button onclick="real.hidden=false;real.focus()">Open</div><input id=real aria-label=Real hidden>`);
+    await fails(c.d.type(c.ref(s, "Shy"), "x"), "nothing was typed");
+    await c.d.type(c.ref(s, "Code"), "42"); // done with its input, it lets go of focus
+    await c.d.type(c.ref(s, "Open"), "hello"); // the field it opens takes the text
+    const now = await c.d.snapshot();
+    check(now.includes('value="42"') && now.includes('value="hello"'), now);
+    const e = await c.open(`<div role=button onclick="ed.contentWindow.focus()">Write</div><iframe id=ed></iframe><script>ed.contentDocument.designMode="on"</script>`);
+    await c.d.type(c.ref(e, "Write"), "letter"); // the whole document is the field
+    eq(await c.eval("ed.contentDocument.body.textContent"), "letter");
+  }],
+  ["the first input on a page reaches it before an iframe on it", async (c) => {
+    c.route("/fa", page("<input aria-label=FieldA>"));
+    await c.open(`<iframe src="${c.url("/fa", "other.test")}" height=120></iframe>`);
+    check(await until(async () => (await c.d.snapshot()).includes("FieldA")), "iframe never appeared");
+    const { bridge } = c, cdp = bridge.cdp, sent: string[] = [];
+    bridge.cdp = ((m: string, p: any, tab: number, ms: number, sid?: string, ...a: any[]) => {
+      if (m === "Input.dispatchMouseEvent") sent.push(`${sid ? "iframe" : "page"} ${p.type}`);
+      return (cdp as any).call(bridge, m, p, tab, ms, sid, ...a);
+    }) as typeof cdp;
+    const s = await c.d.snapshot();
+    await c.d.type(c.ref(s, "FieldA"), "a");
+    await c.d.click(c.ref(s, "FieldA"));
+    bridge.cdp = cdp;
+    eq(sent, ["page mouseMoved", "iframe mouseMoved", "iframe mousePressed", "iframe mouseReleased", "iframe mouseMoved", "iframe mousePressed", "iframe mouseReleased"]);
+  }],
   ["an iframe that navigated drops its refs", async (c) => {
     c.route("/n1", page(`<button>First</button>`));
     c.route("/n2", page(`<button onclick="got('wrong')">Second</button>`));
