@@ -1,5 +1,6 @@
-# Every push is tested. A push to main also publishes doppel-mcp to npm, if
-# server/package.json holds a version npm does not have yet.
+# Every push is tested. A push to main or virtual-tree also publishes doppel-mcp to npm, if
+# server/package.json holds a version npm does not have yet. From main it becomes the
+# version everyone installs (latest); from virtual-tree only `doppel-mcp@next` gets it.
 #
 # npm trusts this repository and this file name (trusted publishing), so there is no
 # npm token. Renaming the file means updating the setting on npmjs.com.
@@ -42,7 +43,7 @@ jobs:
 
   publish:
     needs: test
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/virtual-tree')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     concurrency: npm-publish
@@ -58,11 +59,13 @@ jobs:
           package-manager-cache: false
       - run: npm ci
       - name: Publish if the version is new
+        env:
+          TAG: ${{ github.ref == 'refs/heads/main' && 'latest' || 'next' }}
         run: |
           version=$(node -p "require('./package.json').version")
           published=$(npm view doppel-mcp versions --json)
           if jq -e --arg v "$version" 'flatten | index($v)' <<<"$published" > /dev/null; then
             echo "doppel-mcp $version is already on npm; nothing to publish."
           else
-            npm publish
+            npm publish --tag "$TAG"
           fi
